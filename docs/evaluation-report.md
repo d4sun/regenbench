@@ -63,16 +63,14 @@ Per-scanner PickleScan evasion rises from 25.0% to 34.0%
 with non-overlapping bootstrap CIs.
 
 ## RQ2: Search Efficiency
-**Hypothesis H2**: *Dual-oracle (static + dynamic) filtering improves precision over static-only.*
+**Hypothesis H2** (proposal): *a dual-oracle (static + behavioural) filter improves precision over static-only.*
+
+### H2 Verdict: valid negative result (a deliberate finding)
 
 Uncorroborated bypasses: 297. Confirmed bypasses (execution oracle): 297. 
-Since these are equal, the dual-oracle adds no precision — the static panel already detects all non-executing candidates. 
-Dynamic validation's value is **confirming payload execution**, not filtering false evasions.
+The two counts are equal, so a second oracle adds no precision here. The reason is structural: the static panel already detects every candidate that does not execute, so there are no non-executing evasions for a behavioural signal to filter out.
 
-### H2 Verdict
-
-**Valid negative result** — uncorroborated == confirmed (297 == 297). 
-The dual-oracle precision gain is zero; execution oracle gates confirmation only.
+What this result does establish is where precision comes from. Bypass confirmation is **deterministic execution evidence**: the ValidityOracle trigger poll (a sentinel written only when the payload runs) and, for GGUF, the strace `execve` rubric (StraceOracle, 0% FP on benign). `pipeline.comparator.check_bypass` is the authoritative confirmation rule: `all panel scanners benign AND execution oracle malicious`. It does not read the DynaHug score. DynaHug is an explicitly supplementary, reported-only `decision_score`.
 
 ### Guided vs Unguided Ablation (Candidate Bypass Yield)
 
@@ -99,10 +97,12 @@ Scanner FP rates (measured via StraceOracle 0% FP on benign; DynaHug supplementa
 | PickleScan | 0 | 0.0% |
 | ModelScan | 0 | 0.0% |
 | Fickling | N/A (torch format gap) | — |
-| DynaHug (Calibrated Oracle, supplementary) | 94 | 94.0% |
+| DynaHug (supplementary; pre-recalibration run) | 94 | 94.0% |
 
-**RQ3 Note**: The environment-calibrated DynaHug OCSVM still has ~94% FP on this corpus — traces are dominated by the loader's Python/torch startup baseline, so the boundary sits near zero. 
-We report this honestly; RQ3 ground truth is provenance-based (verified HF repo), not oracle verdict. ExecutionOracle (trigger polling) is 0% FP (StraceOracle) and gates bypass confirmation.
+**RQ3 Note**: In the committed run the DynaHug OCSVM has ~94% FP on this corpus. Its traces are dominated by the loader's Python/torch startup baseline, so the decision boundary sits near zero. 
+RQ3 ground truth is provenance-based (verified HF repo), not an oracle verdict. Bypass confirmation is the deterministic execution oracle and does not depend on DynaHug.
+
+**Threat to validity: oracle bias.** A learned behavioural oracle is only as trustworthy as its calibration and its baseline. DynaHug's collapse in this study (a pre-trained model that returned a constant score on this host's traces, then a ~94% FP run before recalibration) is itself the evidence against treating a learned detector as ground truth. We therefore gate confirmation only on deterministic execution evidence and keep DynaHug as a reported, supplementary score. The campaign's strace-tier label is a proxy (execution verdict), not a live StraceOracle run; this report does not claim otherwise.
 
 ## RQ4: Defense Repair & Ablations
 
@@ -152,7 +152,7 @@ or splice transport added in these versions), not adaptive patch evasion.
 | Hypothesis | Status | Evidence |
 |---|---|---|
 | **H1** (Fuzzing > ShadowPickle baseline) | **Supported** | 34.0% vs 25.0% (relative improvement) |
-| **H2** (Dual-oracle adds precision) | **Valid negative** | Uncorroborated == Confirmed (297) |
+| **H2** (Dual-oracle adds precision) | **Valid negative** (deliberate finding: the execution oracle, not the learned oracle, carries precision) | Uncorroborated == Confirmed (297) |
 | **H3** (Shelf-life retention) | **Supported** | 99.5% retention across 6 historical versions |
 
 Report generated from `data/regenbench_campaign.db` at 2026-09-01T07:51:01.253104Z
