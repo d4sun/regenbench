@@ -2,8 +2,7 @@
 
 Wraps :class:`pipeline.validity.ValidityOracle` — the primary ExecutionOracle
 for bypass confirmation (container-sandboxed ``torch.load(weights_only=False)``
-+ ``_trigger_exists`` sentinel poll, ``StraceOracle`` 0% FP). Unlike the
-deprecated ``EnsembleOracle`` (``dynahug and anomaly and executed``), this
++ ``_trigger_exists`` sentinel poll, ``StraceOracle`` 0% FP). This
 oracle does **not** gate on the statistical DynaHug decision_score; that
 score is a supplementary signal only (see ``pipeline/comparator.py``).
 """

@@ -80,24 +80,19 @@ coverage → feed the results back into the sampler for the next round.
 | [`IMPLEMENTATION.md`](IMPLEMENTATION.md) | How each module works: generator, runner, scanners, oracle, fitness, feedback, defense, shelf-life, campaign design. |
 | [`RESULTS.md`](RESULTS.md) | The fresh-run campaign results (guided vs unguided, per-scanner evasion, H1–H3, FP rates). |
 | [`QUICKSTART.md`](QUICKSTART.md) | Step-by-step "what to do" with exact commands and verification. |
-| [`docs/full-implementation-guide.md`](docs/full-implementation-guide.md) | The complete step-by-step runbook: every command, artifact, and verification, plus per-step chart generation. |
-| [`notebooks/`](notebooks/README.md) | The same steps as interactive notebooks (thin wrappers around the scripts). |
 
 ## Steps (full implementation, step by step)
 
 Run the steps in order from a clean checkout. Each step's commands, the
-artifacts they produce, and how to verify them are detailed below; the same
-commands with verification output are in
-[`docs/full-implementation-guide.md`](docs/full-implementation-guide.md), and
-the interactive (notebook) version is in [`notebooks/`](notebooks/README.md).
+artifacts they produce, and how to verify them are detailed below.
 Estimated wall time with `docker` + built images: **~1–2 h crawl + ~1.5 h
 campaigns + ~1 h rescans/eval**.
 
 ### Step 0 — Preconditions (host + containers)
 
 ```sh
-python3 -m pip install --user PyYAML huggingface_hub pytest matplotlib
-python3 -m pytest tests/ -x -q          # 201 passed, 3 skipped expected
+uv sync                                 # host env from pyproject.toml / uv.lock (Python 3.13)
+uv run python -m pytest tests/ -x -q    # 201 passed, 9 skipped expected
 for d in base picklescan modelscan fickling modeltracer dynahug gguf; do containers/$d/build.sh; done
 docker images | grep regenbench         # base, picklescan, modelscan, fickling, modeltracer, dynahug, gguf
 ./scripts/verify_host.sh                # docker, SELinux :ro,z mount, concurrency gate
@@ -242,13 +237,6 @@ python3 scripts/generate_disclosure_report.py --db data/regenbench_campaign.db \
   --output-dir docs/disclosure --embargo-days 90
 ```
 
-### Step 9 — Charts (per-step folders)
-
-```sh
-python3 scripts/generate_charts.py
-# -> charts/<NN>_<step>/*.png (skips any step whose data isn't present yet)
-```
-
 ### Step 10 — Snapshot
 
 ```sh
@@ -257,8 +245,7 @@ python3 scripts/save_results.py --db data/regenbench_campaign.db --corpus-dir re
 ```
 
 Headline results for the latest measured run are in
-[`RESULTS.md`](RESULTS.md); a one-command reproduction of the core path is in
-[`docs/full-implementation-guide.md`](docs/full-implementation-guide.md).
+[`RESULTS.md`](RESULTS.md).
 
 ## Repository layout
 
@@ -268,17 +255,14 @@ Headline results for the latest measured run are in
 | `scripts/` | Crawl, campaign, evaluation, calibration, triage, demo, report scripts |
 | `containers/` | One buildable image per scanner/oracle (`regenbench/<name>`) |
 | `tests/` | Host-only correctness suite (`python3 -m pytest tests/ -x -q`, 201 passed) |
-| `notebooks/` | Interactive thin wrappers around every script |
 | `data/crawled/` | Crawled real checkpoints (PT + GGUF) + `seed_manifest.json` |
 | `real_benign_corpus/all_pt/` | Flat PT corpus view + oracle calibration |
 | `real_benign_corpus/all_gguf/` | Flat GGUF corpus view + oracle calibration |
-| `charts/` | Per-step PNG charts from `scripts/generate_charts.py` (gitignored, regenerable) |
 | `results/` | `save_results.py` snapshots (`results/<timestamp>/`) |
 
 ## Notes
 
 - The host needs no `torch`/`sklearn`; all scanner/oracle dependencies live in
-  the containers. Python 3.10+ with `PyYAML` and `huggingface_hub` suffices
-  (`matplotlib` additionally, for `scripts/generate_charts.py`).
+  the containers. Python 3.10+ with `PyYAML` and `huggingface_hub` suffices.
 - The campaign DB (`data/regenbench_campaign.db`) is the source of truth for
   `RESULTS.md` and the generated `docs/evaluation-report.md`.

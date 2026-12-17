@@ -1,0 +1,48 @@
+# RegenBench host-side Python environment, managed with uv.
+#
+#   uv sync                      # core runtime + dev (pytest)
+#   uv sync --extra analysis     # + scikit-learn/numpy/joblib for oracle
+#                                #   calibration and the diagnosis tree
+#   uv run python -m pytest tests/ -x -q
+#
+# The scanner/oracle containers (containers/*/Dockerfile) install their own
+# pinned packages; this file covers only the host that orchestrates them.
+[project]
+name = "regenbench"
+version = "0.1.0"
+description = "Reproducible benchmark for ML-artifact (pickle/GGUF) scanner evasion"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+    # Pipeline orchestration imports yaml at module load (pipeline/registry.py).
+    "PyYAML>=6.0",
+    # Corpus crawl and GGUF download (scripts/crawl_benign.py, download_gguf_models.py).
+    "huggingface_hub",
+    "tqdm",
+    # Evaluation statistics (scripts/run_evaluation_suite.py).
+    "scipy",
+    # Differential pickle-parser mutation (pipeline/differential.py).
+    "cloudpickle",
+    # Experiment tracking (pipeline/tracking.py). Imported lazily, but kept
+    # core to match the previous pipeline/requirements.txt.
+    "mlflow>=2.10,<3",
+]
+
+[project.optional-dependencies]
+# Fitting-only: oracle calibration/sweeps and the diagnosis decision tree.
+# pipeline/diagnosis.py imports sklearn lazily, so the base install works without it.
+analysis = [
+    "numpy",
+    "scikit-learn",
+    "joblib",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[tool.uv]
+# Scripts and pipeline/ are run directly, not installed as a package.
+package = false
