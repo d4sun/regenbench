@@ -31,7 +31,7 @@ jobs:
           ./containers/modelscan/build.sh
           ./containers/fickling/build.sh
           ./containers/modeltracer/build.sh
-          uv run python scripts/run_known_answers.py --gguf-holdout 4
+          uv run python scripts/run_known_answers.py --gguf-holdout 4 --backend docker
 
   smoke:
     runs-on: ubuntu-24.04
@@ -54,6 +54,10 @@ jobs:
       # ci/corpus/expected.json.
       - name: Run smoke suite
         id: smoke
+        # Images are built with `docker build` (containers/*/build.sh), so the
+        # runtime must be docker; podman cannot see docker's image store.
+        env:
+          SMOKE_BACKEND: docker
         run: |
           set -o pipefail
           uv run ./ci/smoke.sh 2>&1 | tee smoke-report.txt

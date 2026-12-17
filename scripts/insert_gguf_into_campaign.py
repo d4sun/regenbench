@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--db", default="data/regenbench_campaign.db")
     ap.add_argument("--backend", default="docker")
     ap.add_argument("--corpus", default="data/gguf_benign_corpus",
-                    help="real benign GGUF corpus (scripts/crawl_gguf.py)")
+                    help="real benign GGUF corpus (scripts/crawl_benign.py --demo-gguf)")
     ap.add_argument("--workdir", default="demo-artifacts/gguf")
     args = ap.parse_args(argv)
 

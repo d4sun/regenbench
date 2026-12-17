@@ -114,7 +114,7 @@ def scan_all(backend: str, images: dict[str, str], targets: list[str]) -> list[d
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run the Task-3 GGUF demo.")
     ap.add_argument("--corpus", default="data/gguf_benign_corpus",
-                    help="real benign GGUF corpus dir (scripts/crawl_gguf.py)")
+                    help="real benign GGUF corpus dir (scripts/crawl_benign.py --demo-gguf)")
     ap.add_argument("--backend", default="podman")
     ap.add_argument("--tag", default=":latest")
     args = ap.parse_args(argv)
@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                       f"(ggufref {g_f}/{g_n}, modelscan {m_f}/{m_n})")
         else:
             fp_txt = ("real-corpus FP rate not currently measured (no benign GGUF "
-                      "corpus present; run scripts/crawl_gguf.py to reproduce)")
+                      "corpus present; run scripts/crawl_benign.py --demo-gguf to reproduce)")
 
         lines.extend([
             "## Narrative",

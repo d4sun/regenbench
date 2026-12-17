@@ -225,7 +225,11 @@ def main() -> int:
     ap.add_argument("--gguf-holdout", type=int, metavar="N", default=0)
     ap.add_argument("--scanners", nargs="*", default=PANEL,
                     choices=PANEL, help="subset of panel scanners to run")
+    ap.add_argument("--backend", choices=["podman", "docker"], default="podman",
+                    help="container runtime; must match the one the images were built with")
     args = ap.parse_args()
+    global BACKEND
+    BACKEND = args.backend
 
     ART_DIR.mkdir(parents=True, exist_ok=True)
     artifacts = build_artifacts()
