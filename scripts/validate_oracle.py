@@ -46,6 +46,7 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from pipeline import checkpoint  # noqa: E402
 from pipeline.scanners import full_image, run_scan
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -294,6 +295,11 @@ def main() -> int:
           f"through PT={image_pt}, GGUF={image_gguf} (backend={args.backend})")
 
     results = []
+    # Per-model checkpoint: a rerun after a crash scores only the models not yet done.
+    ckpt = args.out + ".partial.jsonl"
+    done = checkpoint.load(ckpt)
+    if done:
+        print(f"[resume] {len(done)} model(s) already scored in {ckpt}")
     for i, cp in enumerate(checkpoints, 1):
         repo_id = cp.get("repo_id") or os.path.basename(os.path.dirname(cp["path"]))
         size = os.path.getsize(cp["path"])
@@ -304,6 +310,14 @@ def main() -> int:
             cp["cluster"] = entry.get("cluster") or cp["cluster"]
             cp["repo_id"] = repo_id
         fmt = cp.get("format", "pt")
+        key = f"{fmt}:{sha}"
+        # Errors are often transient (timeouts, container hiccups): retry them on a rerun.
+        if key in done and done[key].get("verdict") != "error":
+            rec = checkpoint.strip_key(done[key])
+            rec["index"] = i
+            results.append(rec)
+            print(f"  [{i}/{len(checkpoints)}] {repo_id:<50} {fmt:<5} resumed")
+            continue
         if fmt == "pt":
             res = run_oracle(args.backend, image_pt, cp["path"], args.timeout,
                              gguf_ref=False, oracle_model_dir=args.oracle_model_dir)
@@ -322,6 +336,7 @@ def main() -> int:
             "size_bucket": size_bucket(size),
             **res,
         }
+        checkpoint.append(ckpt, key, rec)
         results.append(rec)
         verdict = rec.get("verdict")
         score = rec.get("decision_score")
@@ -345,6 +360,7 @@ def main() -> int:
     with open(args.out, "w") as f:
         json.dump(report, f, indent=2)
         f.write("\n")
+    checkpoint.discard(ckpt)
 
     print("\n=== Oracle validation summary ===")
     print(json.dumps(summary, indent=2))

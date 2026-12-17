@@ -51,6 +51,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from pipeline import checkpoint  # noqa: E402
+
 SYSCALLS_NAMES = []  # filled from the container image at startup
 
 
@@ -237,11 +240,22 @@ def main() -> int:
 
     traced = []
     failed = 0
+    # Raw trace per model, saved before the blank-baseline subtraction below, so a
+    # resumed run subtracts the baseline exactly as a fresh run would.
+    ckpt = os.path.join(args.out, "trace-checkpoint.jsonl")
+    done = checkpoint.load(ckpt)
+    if done:
+        print(f"[resume] {len(done)} trace(s) already collected in {ckpt}")
     for i, p in enumerate(files, 1):
-        res = collect_trace(args.backend, image_full, p, args.timeout, args.format)
-        if res is None:
-            failed += 1
-            continue
+        key = p
+        if key in done:
+            res = checkpoint.strip_key(done[key])
+        else:
+            res = collect_trace(args.backend, image_full, p, args.timeout, args.format)
+            if res is None:
+                failed += 1
+                continue
+            checkpoint.append(ckpt, key, res)
         # Differential: subtract blank baseline to remove Python/torch startup noise
         if blank_counts is not None:
             diff_counts = {}
@@ -283,6 +297,7 @@ def main() -> int:
                    for s in traced], f)
         f.write("\n")
 
+    checkpoint.discard(ckpt)
     if args.traces_only:
         print(f"[calibrate-oracle] --traces-only: {len(traced)} traces written; "
               f"no model fitted (out dir contains no OCSVM artifacts)")

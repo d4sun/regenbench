@@ -343,6 +343,26 @@ campaigns, 1 h rescans and evaluation.**
 
 ![Reproduction pipeline](docs/images/pipeline-steps.svg)
 
+### Resuming after a failure
+
+Every long step can be rerun with the same command after an interruption. What
+happens depends on the step:
+
+| Step | Script | On rerun |
+|---|---|---|
+| 1 Crawl | `crawl_benign.py` | Keeps files already on disk and skips listed models. If the run was killed before it wrote the manifest, run it with `--adopt-orphans` to record the files on disk. |
+| 2 Oracle validation | `validate_oracle.py` | Skips models already scored in `<out>.partial.jsonl`. The file is deleted when the report is written. |
+| 3 Calibration | `calibrate_oracle.py` | Skips traces already in `<out>/trace-checkpoint.jsonl`. Keep `--sample`, `--seed` and `--split-role` the same. |
+| 3 FP evaluation | `fp_eval_oracle.py` | Skips models already scored in `<out>.partial.jsonl`. |
+| 4 Campaigns | `run_fuzzing_campaign.py` | Unit of resume is one replicate. A completed replicate is skipped. An interrupted one exits with code 2; rerun with `--restart-incomplete`, which deletes that replicate's rows and starts it from round 1. |
+| 4 ShadowPickle baseline | `run_shadowpickle_baseline.py` | Not resumable. Rerun from the start (it is short). |
+| 5 Shelf-life rescans | `shelf_life_rescan.py` | Skips bypass and image-set pairs already done, using `data/shelf-rescan.partial.jsonl`. |
+| 5 Reports | `generate_evaluation_report.py`, `run_evaluation_suite.py` | Read-only on the database; rerun. |
+
+A resumed campaign replicate does not continue mid-run. The adaptive state
+(feedback weights and novelty tracking) is kept in memory, so a partial replicate
+cannot be restored exactly. A restarted replicate is a fresh run with the same seed.
+
 ### 1. Crawl and link the real corpus (target 250; current 296)
 
 Set your Hugging Face token in the environment before crawling. Without one,
@@ -398,14 +418,20 @@ GGUF needs no calibration: `ggufref` is a deterministic reference reader.
 ```sh
 uv run python scripts/calibrate_oracle.py real_benign_corpus/all_pt \
   --split-file real_benign_corpus/oracle-split.json --split-role train \
-  --out real_benign_corpus/oracle-calibrated/pt \
+  --out real_benign_corpus/oracle-calibrated/train-split \
   --sample 50 --backend docker --seed 1337 --format pt
 
+uv run python scripts/check_oracle_disjointness.py \
+  --calib-report real_benign_corpus/oracle-calibrated/train-split/calibration-report.json
+
 uv run python scripts/fp_eval_oracle.py --format pt \
-  --model-dir real_benign_corpus/oracle-calibrated/pt \
+  --model-dir real_benign_corpus/oracle-calibrated/train-split \
   --split-file real_benign_corpus/oracle-split.json --role eval \
-  --out real_benign_corpus/oracle-calibrated/pt/fp-eval-eval.json --backend docker
+  --out real_benign_corpus/oracle-calibrated/train-split/fp-eval-eval.json --backend docker
 ```
+
+Run the disjointness check after calibration, and only continue when it prints
+`OK`. It fails if any calibration model is also in the FP evaluation split.
 
 ### 4. Baseline and fuzzing campaigns (mixed PT + GGUF)
 

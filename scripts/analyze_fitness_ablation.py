@@ -107,7 +107,7 @@ def query_campaign_metrics(db_path: str) -> list[CampaignMetrics]:
             """, (run_id,)).fetchone()[0] or 0
 
             # Queries to first confirmed bypass
-rows = cursor.execute("""
+            rows = cursor.execute("""
                 SELECT c.candidate_id, c.created_at, c.round_num
                 FROM candidates c
                 JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
