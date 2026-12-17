@@ -4,7 +4,7 @@
 # Runs the complete process step by step from a clean checkout, with a verify
 # check after every step. The core path is: preconditions -> crawl -> oracle
 # validation -> calibration -> campaigns -> evaluation -> GGUF -> shelf-life
-# rescans -> snapshot -> charts.
+# rescans -> snapshot.
 #
 # Usage:
 #   bash scripts/run_full_process.sh
@@ -65,8 +65,10 @@ require_opt() {
 # ---------------------------------------------------------------------------
 # 00 — Preconditions (host deps, unit tests, container images, host gate)
 # ---------------------------------------------------------------------------
+# Run this script as `uv run bash scripts/run_full_process.sh` so every
+# python3 call below resolves to the uv-managed project environment.
 step_preconditions() {
-    python3 -m pip install --user PyYAML huggingface_hub matplotlib
+    uv sync --extra analysis
     python3 -m pytest tests/ -x -q
     for d in base picklescan modelscan fickling modeltracer dynahug gguf; do
         containers/$d/build.sh
@@ -283,17 +285,6 @@ verify_snapshot() {
 }
 
 # ---------------------------------------------------------------------------
-# 12 — Charts (per-step folders)
-# ---------------------------------------------------------------------------
-step_charts() {
-    python3 scripts/generate_charts.py
-}
-
-verify_charts() {
-    verify "charts dir populated" bash -c '[ -n "$(ls -d charts/*_*/ 2>/dev/null | head -1)" ]'
-}
-
-# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 main() {
@@ -338,8 +329,6 @@ main() {
     fi
     run_step snapshot      "Snapshot results" step_snapshot
     verify_snapshot
-    run_step charts        "Per-step charts" step_charts
-    verify_charts
 
     if [[ "${RUN_CHECKLIST:-0}" == "1" ]]; then
         log "===== [final] pre-submit checklist ====="
@@ -358,7 +347,6 @@ main() {
     echo "  data/regenbench_campaign.db               campaign + GGUF runs"
     echo "  data/shelf_life.db                        H3 historical rescans"
     echo "  docs/evaluation-report.md, triage-report.md, perf-report.md, task3-demo.md, demo-report.md"
-    echo "  charts/<NN>_<step>/*.png                  per-step charts"
     echo "  results/<timestamp>/                      full snapshot"
 }
 

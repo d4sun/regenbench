@@ -270,5 +270,4 @@ python3 scripts/demo_task3.py --backend docker           # -> docs/demo-report.m
    `scripts/run_fuzzing_campaign.py` commands in [`README.md`](README.md).
 3. `python3 scripts/generate_evaluation_report.py` regenerates
    `docs/evaluation-report.md`; `python3 scripts/save_results.py` snapshots
-   `results/<timestamp>/`. The interactive version of every step is in
-   [`notebooks/`](notebooks/README.md).
+   `results/<timestamp>/`.
