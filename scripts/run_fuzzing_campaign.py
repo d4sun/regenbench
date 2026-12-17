@@ -40,6 +40,8 @@ from pipeline.db import (
     complete_campaign_run,
     init_db,
     log_campaign_run,
+    campaign_run_status,
+    clear_campaign_run,
     log_candidate,
     log_fitness,
 )
@@ -79,6 +81,9 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--replicate", type=int, default=1,
                     help="replicate number (1..N); recorded in campaign_runs")
     ap.add_argument("--db", default="data/regenbench_campaign.db")
+    ap.add_argument("--restart-incomplete", action="store_true",
+                    help="rerun a replicate that was interrupted: its rows are deleted "
+                         "and it starts again from round 1. Completed replicates are always skipped.")
     ap.add_argument("--backend", choices=["podman", "docker"], default="docker")
     ap.add_argument("--tag", default=":latest")
     ap.add_argument("--timeout", type=int, default=120,
@@ -350,6 +355,19 @@ def run_campaign(args: argparse.Namespace) -> int:
     db_path = args.db
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     init_db(db_path)
+    # Replicates are the unit of resume: a completed one is skipped, an interrupted
+    # one is rerun from the start only when asked (its rows are removed first).
+    status = campaign_run_status(db_path, run_id)
+    if status == "completed":
+        print(f"[resume] {run_id} already completed in {db_path}; skipping.")
+        return 0
+    if status == "incomplete":
+        if not args.restart_incomplete:
+            print(f"[resume] {run_id} was interrupted before it finished. Rerun with "
+                  f"--restart-incomplete to delete its partial rows and start it again.")
+            return 2
+        removed = clear_campaign_run(db_path, run_id)
+        print(f"[resume] cleared {removed} partial candidate(s) of {run_id}; restarting it.")
     total_candidates = args.rounds * args.candidates_per_round
     # Use PT base for logging, or GGUF base if PT-only
     log_base = base_abs_pt if args.format != "gguf" else base_abs_gguf

@@ -27,10 +27,13 @@ from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from pipeline import checkpoint  # noqa: E402
 from pipeline.shelf_life import ShelfLifeTracker, RescanResult
 from pipeline.runner import Runner, Config
 from pipeline.scanners import get_scanner_version, pull_scanner_image
 
+
+RESCAN_CHECKPOINT = "data/shelf-rescan.partial.jsonl"
 
 def rescan_bypasses(
     shelf_tracker: ShelfLifeTracker,
@@ -41,12 +44,23 @@ def rescan_bypasses(
     """Re-scan all tracked bypasses against explicitly supplied images."""
     bypasses = shelf_tracker.get_bypasses_for_rescan()
     print(f"[shelf-life] Re-scanning {len(bypasses)} bypasses...")
+    # A bypass rescanned against these exact images is skipped on a rerun, so an
+    # interrupted pass continues where it stopped. A new image set is a new key.
+    versions = ",".join(sorted(image_overrides.values()))
+    done = checkpoint.load(RESCAN_CHECKPOINT)
+    if done:
+        print(f"[resume] {len(done)} rescan(s) already recorded in {RESCAN_CHECKPOINT}")
     all_results: list[RescanResult] = []
     for record in bypasses:
+        key = f"{record.candidate_id}|{versions}"
+        if key in done:
+            continue
         print(f"  Re-scanning {record.candidate_id[:12]}...")
         results = shelf_tracker.rescan_bypass(
             record, scanners, image_overrides, backend=backend)
+        checkpoint.append(RESCAN_CHECKPOINT, key, {"scanners": scanners})
         all_results.extend(results)
+    checkpoint.discard(RESCAN_CHECKPOINT)
     return all_results
 
 
