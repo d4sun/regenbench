@@ -116,6 +116,9 @@ Containers: `containers/<name>/` build skinned `regenbench/<name>` images; all s
 ## Common commands
 
 ```bash
+# host environment (pyproject.toml + uv.lock; Python 3.13). Prefix python with `uv run`.
+uv sync                       # core + dev; `uv sync --extra analysis` adds sklearn/numpy
+uv run python -m pytest tests/ -x -q
 # crawl 304 real models (5 clusters x 25 x 2 formats, resumable; backfills existing files)
 python scripts/crawl_benign.py --clusters text-generation,text-classification,feature-extraction,token-classification,question-answering --limit-per-cluster 25 --max-size 134217728 --out-dir data/crawled --scan-cap 20000 --workers 8 --format both
 # fitness ablation (guided vs unguided, 5 replicates; needs docker+images)
@@ -139,7 +142,7 @@ for d in base picklescan modelscan fickling modeltracer dynahug gguf; do contain
 ## Workflow recipe
 
 1. Edit the code.
-2. `python -m pytest tests/ -x -q` (fast, host-only).
+2. `uv run python -m pytest tests/ -x -q` (fast, host-only).
 3. `python scripts/run_pilot_campaign.py --quick --attack-families gadget,overwritten,external,indirect_chain,pypi_injected` for a small end-to-end check.
 4. Follow `docs/QUICKSTART.md` for the full pipeline (crawl 304 → oracle → campaigns → eval → shelf-life).
 5. Full ablation only when the quick run behaves: `bash run_fitness_ablation_experiment.sh`, then triage with `scripts/analyze_fitness_ablation.py --db data/regenbench_campaign.db`.

@@ -9,9 +9,14 @@ Estimated wall time on a machine with `docker` and the built images:
 
 ## 0. Preconditions
 
+The host environment is managed with [uv](https://docs.astral.sh/uv/) from
+`pyproject.toml` / `uv.lock` (Python pinned to 3.13 in `.python-version`).
+Run every `python3` command below through it, e.g. `uv run python3 scripts/...`,
+or activate `.venv/` once with `source .venv/bin/activate`.
+
 ```sh
-python3 -m pip install --user PyYAML huggingface_hub matplotlib
-python3 -m pytest tests/ -x -q                 # 197 passed, 3 skipped expected
+uv sync                                        # core deps + pytest (add --extra analysis for oracle fitting / diagnosis)
+uv run python -m pytest tests/ -x -q          # 201 passed, 9 skipped expected
 docker images | grep regenbench                # base, picklescan, modelscan, fickling, dynahug, gguf
 # build if missing:
 for d in base picklescan modelscan fickling modeltracer dynahug gguf; do containers/$d/build.sh; done

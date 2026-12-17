@@ -11,16 +11,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
+      # uv reads .python-version (3.13) and uv.lock; no separate pip step.
+      - uses: astral-sh/setup-uv@v5
+      - name: Sync host environment
+        run: uv sync --locked
       # Container-dependent validity tests are skipped automatically when
       # podman/the images are absent; everything else runs hermetically.
       - name: Run unit/property suite
-        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+        run: uv run python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Mount-flag guard (:z/:Z static check)
-        run: python3 ci/check_mount_flags.py
+        run: uv run python ci/check_mount_flags.py
 
       - name: Known-answer verdict matrix
         run: |
@@ -30,7 +31,7 @@ jobs:
           ./containers/modelscan/build.sh
           ./containers/fickling/build.sh
           ./containers/modeltracer/build.sh
-          python3 scripts/run_known_answers.py --gguf-holdout 4
+          uv run python scripts/run_known_answers.py --gguf-holdout 4
 
   smoke:
     runs-on: ubuntu-24.04
@@ -41,7 +42,11 @@ jobs:
       - name: Install podman
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman python3
+          sudo apt-get install -y podman
+
+      - uses: astral-sh/setup-uv@v5
+      - name: Sync host environment
+        run: uv sync --locked
 
       # ci/smoke.sh builds base + panel images, generates the torch corpus
       # inside the base container, and runs the assertions. It exits non-zero
@@ -51,7 +56,7 @@ jobs:
         id: smoke
         run: |
           set -o pipefail
-          ./ci/smoke.sh 2>&1 | tee smoke-report.txt
+          uv run ./ci/smoke.sh 2>&1 | tee smoke-report.txt
         working-directory: ${{ github.workspace }}
 
       - name: Upload smoke report

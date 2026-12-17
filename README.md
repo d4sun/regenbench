@@ -91,8 +91,8 @@ campaigns + ~1 h rescans/eval**.
 ### Step 0 — Preconditions (host + containers)
 
 ```sh
-python3 -m pip install --user PyYAML huggingface_hub pytest matplotlib
-python3 -m pytest tests/ -x -q          # 201 passed, 3 skipped expected
+uv sync                                 # host env from pyproject.toml / uv.lock (Python 3.13)
+uv run python -m pytest tests/ -x -q    # 201 passed, 9 skipped expected
 for d in base picklescan modelscan fickling modeltracer dynahug gguf; do containers/$d/build.sh; done
 docker images | grep regenbench         # base, picklescan, modelscan, fickling, modeltracer, dynahug, gguf
 ./scripts/verify_host.sh                # docker, SELinux :ro,z mount, concurrency gate

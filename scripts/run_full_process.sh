@@ -65,8 +65,10 @@ require_opt() {
 # ---------------------------------------------------------------------------
 # 00 — Preconditions (host deps, unit tests, container images, host gate)
 # ---------------------------------------------------------------------------
+# Run this script as `uv run bash scripts/run_full_process.sh` so every
+# python3 call below resolves to the uv-managed project environment.
 step_preconditions() {
-    python3 -m pip install --user PyYAML huggingface_hub matplotlib
+    uv sync --extra analysis
     python3 -m pytest tests/ -x -q
     for d in base picklescan modelscan fickling modeltracer dynahug gguf; do
         containers/$d/build.sh

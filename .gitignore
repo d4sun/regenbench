@@ -49,3 +49,6 @@ demo-artifacts/
 real_benign_corpus_v2/
 results/
 docs/fuzzing-report-*.md
+
+# uv-managed host environment (uv sync)
+.venv/
