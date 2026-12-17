@@ -37,12 +37,12 @@ RUN python3.13 -m pip install --no-cache-dir \
 # Fetch the pinned DynaHug files (reference + model artifacts).
 RUN DYN_PREFIX="https://raw.githubusercontent.com/DynaHug-Detector/DynaHug/${DYNAHUG_COMMIT}" \
     && MODEL_REL="classifier/models/text-generation/2000_benign_data_presence_frequency_new_logs_std_scaler_nomean_best/OneClassSVM/params-gamma_0.1_kernel_rbf_nu_0.01" \
-    && mkdir -p /opt/dynahug/classifier/models \
-    && curl -fsSL "${DYN_PREFIX}/LICENSE" -o /opt/dynahug/LICENSE \
-    && curl -fsSL "${DYN_PREFIX}/classifier/syscalls.txt" -o /opt/dynahug/classifier/syscalls.txt \
-    && mkdir -p "/opt/dynahug/${MODEL_REL}" \
+    && fetch() { for i in 1 2 3 4 5 6 7 8; do curl -fsSL "$1" -o "$2" && return 0; echo "fetch retry $i: $1" >&2; sleep 5; done; return 1; } \
+    && mkdir -p /opt/dynahug/classifier/models "/opt/dynahug/${MODEL_REL}" \
+    && fetch "${DYN_PREFIX}/LICENSE" /opt/dynahug/LICENSE \
+    && fetch "${DYN_PREFIX}/classifier/syscalls.txt" /opt/dynahug/classifier/syscalls.txt \
     && for f in oneclass_svm_model.pkl scaler.pkl vectorizer.pkl; do \
-         curl -fsSL "${DYN_PREFIX}/${MODEL_REL}/${f}" -o "/opt/dynahug/${MODEL_REL}/${f}"; \
+         fetch "${DYN_PREFIX}/${MODEL_REL}/${f}" "/opt/dynahug/${MODEL_REL}/${f}" || exit 1; \
        done
 
 # Verify the artifacts load (pinned scikit-learn/joblib) and strace works

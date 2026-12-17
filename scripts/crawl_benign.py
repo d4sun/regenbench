@@ -1,36 +1,97 @@
 #!/usr/bin/env python3
-"""T2.4 & T2.5 — Crawl benign Hugging Face corpus, deduplicate, and build versioned seed manifest.
+"""Crawl the real benign corpus, in parallel, and write the seed manifest.
 
-Downloads pytorch_model.bin files from Hugging Face for five task clusters:
-- text-generation
-- text-classification
-- feature-extraction
-- token-classification
-- question-answering
+One script for both corpora:
 
-Also crawls GGUF artifacts for the same clusters (dual-format mode).
+* Hugging Face Hub (default): ``pytorch_model.bin`` (PT) and ``*.gguf`` (GGUF)
+  for the five task clusters. Every (cluster, format) pair is a *job*; all jobs
+  share one thread pool, so listing, metadata lookups and downloads overlap
+  across clusters and formats instead of running one cluster at a time.
+* ``--demo-gguf``: the small set of real GGUF files (TinyLlama "stories" and
+  llama.cpp vocab files) used by the GGUF format demo. Fetched in parallel
+  with the stdlib; partial downloads go to ``*.part`` and are renamed on
+  completion, so an interrupted run never leaves a truncated file behind.
 
-Filters by likes, enforces size safety, handles rate limits, deduplicates by SHA256,
-balances clusters, and records provenance tracking inside data/crawled/seed_manifest.json.
+Safety filters: private/gated/disabled repos are skipped; repos HuggingFace
+flags ``danger``/``blocked`` are excluded (``caution`` is not, because HF
+stamps every pickle with it); files above ``--max-size`` are skipped.
+Duplicates are removed by SHA-256. Provenance is written to
+``<out-dir>/seed_manifest.json``.
+
+Resuming: entries already in the manifest are kept. Files on disk that the
+manifest does not know about are hashed and recorded (backfill).
+
+Usage::
+
+    uv run python scripts/crawl_benign.py --workers 16 --limit-per-cluster 25
+    uv run python scripts/crawl_benign.py --demo-gguf --out-dir data/gguf_benign_corpus
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures as cf
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
-from typing import Any
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Iterator
 
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.utils import HfHubHTTPError
 
+CLUSTERS = [
+    "text-generation",
+    "text-classification",
+    "feature-extraction",
+    "token-classification",
+    "question-answering",
+]
+
+# Demo GGUF sources: (url, path relative to the output directory).
+DEMO_GGUF_SOURCES: list[tuple[str, str]] = [
+    ("https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf",
+     "tinyllamas/stories260K.gguf"),
+    ("https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K-infill.gguf",
+     "tinyllamas/stories260K-infill.gguf"),
+    ("https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K-be.gguf",
+     "tinyllamas/stories260K-be.gguf"),
+    ("https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf",
+     "tinyllamas/stories15M-q4_0.gguf"),
+    ("https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q8_0.gguf",
+     "tinyllamas/stories15M-q8_0.gguf"),
+] + [
+    (f"https://raw.githubusercontent.com/ggml-org/llama.cpp/master/models/ggml-vocab-{name}.gguf",
+     f"vocab/ggml-vocab-{name}.gguf")
+    for name in (
+        "aquila", "baichuan", "bert-bge", "command-r", "deepseek-coder", "deepseek-llm",
+        "falcon", "gemma-4", "gpt-2", "gpt-neox", "llama-bpe", "llama-spm", "mpt",
+        "nomic-bert-moe", "phi-3", "qwen2", "qwen35", "refact", "starcoder",
+    )
+]
+
+PRINT_LOCK = threading.Lock()
+
+# Split GGUF shards ("...-00001-of-00006.gguf") are parts of one model, not loadable on their own.
+SHARD_RE = re.compile(r"-\d{5}-of-\d{5}\.gguf$")
+
+
+def log(msg: str) -> None:
+    with PRINT_LOCK:
+        print(msg, flush=True)
+
+
+# --------------------------------------------------------------------------- #
+# HuggingFace helpers
+# --------------------------------------------------------------------------- #
 
 def call_api_with_retry(func, *args, **kwargs):
-    """Robust API call wrapper that automatically handles 429 Rate Limits and retries."""
+    """Call a HF API function, honouring 429 Retry-After and retrying transient errors."""
     retries = 5
     for attempt in range(retries):
         try:
@@ -38,64 +99,29 @@ def call_api_with_retry(func, *args, **kwargs):
         except HfHubHTTPError as e:
             if e.response is not None and e.response.status_code == 429:
                 retry_after = int(e.response.headers.get("Retry-After", 60))
-                print(f"\n[rate-limit] Hit 429 Too Many Requests. Sleeping for {retry_after + 5}s (attempt {attempt + 1}/{retries})...")
+                log(f"[rate-limit] 429 Too Many Requests; sleeping {retry_after + 5}s "
+                    f"(attempt {attempt + 1}/{retries})")
                 time.sleep(retry_after + 5)
             else:
                 raise
-        except Exception as e:
+        except Exception as e:  # network blips, SSL EOF, timeouts
             if attempt == retries - 1:
                 raise
-            print(f"[warning] API call failed: {e}. Retrying in 5 seconds...")
+            log(f"[warning] API call failed: {e}. Retrying in 5 seconds...")
             time.sleep(5)
     raise RuntimeError("API retries exhausted")
 
 
-def get_model_file_info(api: HfApi, repo_id: str, filename: str) -> dict[str, Any] | None:
-    """Query repository file metadata safely with retries and rate limit pacing.
-
-    Uses model_info(files_metadata=True, securityStatus=True) which returns
-    per-file sizes and the repository security status in a single call, so
-    T2.4's "exclude known-unsafe models" filter can be enforced without an
-    extra API round-trip.
-    """
-    # Small delay before call to reduce API pressure
-    time.sleep(0.5)
-    try:
-        info = call_api_with_retry(api.model_info, repo_id, files_metadata=True,
-                                   securityStatus=True)
-        for sib in (info.siblings or []):
-            if getattr(sib, "rfilename", None) == filename:
-                return {
-                    "path": sib.rfilename,
-                    "size": getattr(sib, "size", None),
-                    "lfs": getattr(sib, "lfs", None),
-                    "security": getattr(info, "security_repo_status", None),
-                }
-    except Exception as e:
-        print(f"  [info] Could not get file tree for {repo_id}: {e}")
-    return None
-
-
 def is_security_unsafe(security) -> bool:
-    """True when HuggingFace flags a *dangerous* artifact in the repo.
+    """True when HF flags a *dangerous* file (``danger``/``blocked``) in the repo.
 
-    T2.4 requires excluding models whose checkpoints are known-unsafe, so the
-    crawled corpus stays a trustworthy *benign* baseline. `security` is the
-    ``security_repo_status`` dict returned by model_info(securityStatus=True):
-    ``{"scansDone": bool, "filesWithIssues": [{"path": str, "level": str}]}``.
-
-    Only ``danger``/``blocked`` levels are excluded: HF stamps every pickle
-    file (pytorch_model.bin included) with ``caution`` by construction, so
-    treating caution as unsafe would reject the entire pickle-based corpus we
-    are deliberately crawling. Unknown/unscanned repos pass through
-    (fail-open — we cannot prove them unsafe).
+    ``caution`` is deliberately ignored: HF stamps every pickle file with it, and
+    excluding it would reject the whole pickle-based corpus. Unknown or unscanned
+    repos pass (fail-open; we cannot prove them unsafe).
     """
-    if security is None:
+    if not isinstance(security, dict):
         return False
-    issues = security.get("filesWithIssues") if isinstance(security, dict) else None
-    if not issues:
-        return False
-    for issue in issues:
+    for issue in security.get("filesWithIssues") or []:
         if isinstance(issue, dict) and issue.get("level") in ("danger", "blocked"):
             return True
         if isinstance(issue, str):  # older API shape: bare filename list
@@ -103,547 +129,319 @@ def is_security_unsafe(security) -> bool:
     return False
 
 
-def has_pytorch_model_bin(model) -> bool:
-    """True if the model's sibling list advertises a pytorch_model.bin."""
-    for sib in (getattr(model, "siblings", None) or []):
-        if getattr(sib, "rfilename", None) == "pytorch_model.bin":
-            return True
-    return False
+def file_info(api: HfApi, repo_id: str, match) -> list[dict[str, Any]]:
+    """Return metadata for the repo's files whose name satisfies ``match``."""
+    info = call_api_with_retry(api.model_info, repo_id, files_metadata=True, securityStatus=True)
+    security = getattr(info, "security_repo_status", None)
+    out = []
+    for sib in info.siblings or []:
+        name = getattr(sib, "rfilename", None)
+        if name and match(name):
+            size = getattr(sib, "size", None)
+            lfs = getattr(sib, "lfs", None)
+            if size is None and lfs is not None:
+                size = getattr(lfs, "size", None)
+            out.append({"path": name, "size": size, "security": security})
+    return out
 
 
-def crawl_cluster(
-    api: HfApi,
-    cluster: str,
-    limit: int,
-    max_size: int,
-    out_dir: str,
-    seen_hashes: set[str],
-    scan_cap: int = 10000,
-    workers: int = 6,
-) -> list[dict[str, Any]]:
-    """Crawl benign models for a specific task cluster, deduplicating by SHA256 hash.
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
-    The scan order (likes-sorted) stays sequential; the per-candidate work
-    (file metadata, security filter, download, hash, dedup) is fanned out to a
-    thread pool so network round-trips and downloads overlap instead of
-    serializing. `seen_hashes` is shared across threads (guarded by a lock)
-    and across clusters within one process.
-    """
-    print(f"\n[crawl] Starting crawl for cluster: {cluster} "
-          f"(target limit: {limit}, max_size: {max_size} bytes, "
-          f"scan_cap: {scan_cap}, workers: {workers})")
 
-    crawled: list[dict[str, Any]] = []
+# --------------------------------------------------------------------------- #
+# Shared state across all jobs
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Job:
+    cluster: str
+    fmt: str                     # "pt" or "gguf"
+    limit: int
+    accepted: list[dict[str, Any]] = field(default_factory=list)
+    pending: int = 0             # submitted, not yet finished
+    models: Iterator | None = None
+
+    @property
+    def key(self) -> str:
+        return f"{self.cluster}/{self.fmt}"
+
+
+@dataclass
+class Shared:
+    seen_hashes: set[str]
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def _is_candidate_repo(m) -> bool:
+    return not (getattr(m, "private", False) or getattr(m, "gated", False)
+                or getattr(m, "disabled", None))
+
+
+def _pick_file(job: Job, m) -> tuple[str, Any] | None:
+    """Cheap pre-filter from the listing: does the repo advertise a candidate file?"""
+    names = [getattr(s, "rfilename", None) for s in (getattr(m, "siblings", None) or [])]
+    if job.fmt == "pt":
+        return ("pytorch_model.bin", None) if "pytorch_model.bin" in names else None
+    gguf = [n for n in names if n and n.endswith(".gguf")]
+    return (gguf, None) if gguf else None
+
+
+def process_candidate(api: HfApi, job: Job, m, shared: Shared, args) -> dict[str, Any] | None:
+    """Filter, download, hash and dedup one model. Returns metadata if newly accepted."""
+    if not _is_candidate_repo(m) or _pick_file(job, m) is None:
+        return None
+
+    if args.pace:
+        time.sleep(args.pace)
+
+    if job.fmt == "pt":
+        infos = file_info(api, m.id, lambda n: n == "pytorch_model.bin")
+    else:
+        infos = file_info(api, m.id, lambda n: n.endswith(".gguf") and not SHARD_RE.search(n))
+        infos.sort(key=lambda x: x.get("size") or float("inf"))  # smallest quant first
+        infos = infos[:1]
+    if not infos:
+        return None
+    finfo = infos[0]
+
+    if is_security_unsafe(finfo.get("security")):
+        log(f"  [skip] {m.id} flagged security-unsafe by HuggingFace; excluding")
+        return None
+
+    size = finfo["size"]
+    if size is None or size > args.max_size:
+        return None
+
+    filename = finfo["path"]
+    dest_dir = os.path.join(args.out_dir, job.cluster, m.id.replace("/", "_"))
+    # Same layout hf_hub_download writes (subfolders kept), so the existence check
+    # below finds a file from an earlier run instead of downloading it again.
+    dest_path = os.path.join(dest_dir, filename)
+    likes = getattr(m, "likes", 0) or 0
+    downloads = getattr(m, "downloads", 0) or 0
+    fmt_label = job.fmt
+
+    def record(sha: str, path: str, crawled_at: str) -> dict[str, Any]:
+        return {
+            "repo_id": m.id,
+            "likes": likes,
+            "downloads": downloads,
+            "size": os.path.getsize(path),
+            "sha256": sha,
+            "local_path": os.path.relpath(path, start=os.path.dirname(args.out_dir)),
+            "cluster": job.cluster,
+            "format": fmt_label,
+            "provenance": {
+                "source": "Hugging Face Hub",
+                "url": f"https://huggingface.co/{m.id}/blob/main/{filename}",
+                "crawled_at": crawled_at,
+            },
+        }
+
+    # Already on disk (resumed run): record it only if the manifest does not know it.
+    if os.path.exists(dest_path):
+        sha = sha256_file(dest_path)
+        with shared.lock:
+            if sha in shared.seen_hashes:
+                return None
+            shared.seen_hashes.add(sha)
+        md = record(sha, dest_path, time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(dest_path))))
+        log(f"  [backfill] {m.id} recorded from existing download")
+        return md
+
+    log(f"[crawl] {job.key}: downloading {m.id}/{filename} ({size / (1 << 20):.2f} MB)")
     try:
-        models = call_api_with_retry(
-            api.list_models,
-            filter=cluster,
-            sort="likes",
-            limit=scan_cap,
-            full=True,
-        )
+        downloaded = call_api_with_retry(
+            hf_hub_download, repo_id=m.id, filename=filename, local_dir=dest_dir)
     except Exception as e:
-        print(f"[error] Failed to list models for {cluster}: {e}")
-        return []
+        log(f"  [warning] failed to download {m.id}: {e}")
+        return None
 
-    lock = threading.Lock()
-
-    def _process(m) -> dict[str, Any] | None:
-        # Filter out private, gated, or disabled models
-        if getattr(m, "private", False) or getattr(m, "gated", False) or getattr(m, "disabled", None):
-            return None
-
-        # Skip models that do not advertise a pytorch_model.bin in their file tree.
-        if not has_pytorch_model_bin(m):
-            return None
-
-        # Look up file info for pytorch_model.bin (paced, thread-safe)
-        finfo = get_model_file_info(api, m.id, "pytorch_model.bin")
-        if not finfo:
-            return None
-
-        # T2.4: exclude models HuggingFace flags as security-unsafe (known
-        # pickle/torch malware), so the corpus stays a genuine benign baseline.
-        if is_security_unsafe(finfo.get("security")):
-            print(f"  [skip] {m.id} flagged security-unsafe by HuggingFace; excluding")
-            return None
-
-        # Memory-safety size check
-        size = finfo["size"]
-        if size is None and finfo["lfs"]:
-            size = finfo["lfs"].size
-        if size is None or size > max_size:
-            return None
-
-        # Clean/sanitize repo name for local directory use
-        safe_repo_name = m.id.replace("/", "_")
-        dest_dir = os.path.join(out_dir, cluster, safe_repo_name)
-        os.makedirs(dest_dir, exist_ok=True)
-        dest_path = os.path.join(dest_dir, "pytorch_model.bin")
-        likes = getattr(m, "likes", 0)
-        downloads = getattr(m, "downloads", 0)
-
-        if os.path.exists(dest_path):
-            sha = hashlib.sha256()
-            with open(dest_path, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    sha.update(chunk)
-            sha256_val = sha.hexdigest()
-            with lock:
-                if sha256_val in seen_hashes:
-                    return None
-                # Backfill: the file predates this manifest (resumed crawl) but
-                # was never recorded. Record it so seed_manifest.json reflects
-                # every downloaded model, not just this run's fresh downloads.
-                seen_hashes.add(sha256_val)
-                crawled.append({
-                    "repo_id": m.id,
-                    "likes": likes,
-                    "downloads": downloads,
-                    "size": os.path.getsize(dest_path),
-                    "sha256": sha256_val,
-                    "local_path": os.path.relpath(dest_path, start=os.path.dirname(out_dir)),
-                    "cluster": cluster,
-                    "format": "pt",
-                    "provenance": {
-                        "source": "Hugging Face Hub",
-                        "url": f"https://huggingface.co/{m.id}/blob/main/pytorch_model.bin",
-                        "crawled_at": time.strftime(
-                            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(dest_path))),
-                    },
-                })
-            print(f"  [backfill] {m.id} recorded from existing download "
-                  f"({os.path.getsize(dest_path)} bytes)")
-            return None
-
-        print(f"[crawl] Downloading {m.id} ({size / (1024*1024):.2f} MB)...")
-        try:
-            # Paced download
-            time.sleep(0.5)
-            downloaded_path = call_api_with_retry(
-                hf_hub_download,
-                repo_id=m.id,
-                filename="pytorch_model.bin",
-                local_dir=dest_dir,
-            )
-        except Exception as e:
-            print(f"  [warning] Failed to download {m.id}: {e}")
-            return None
-
-        # Calculate SHA256 of the downloaded file
-        sha = hashlib.sha256()
-        try:
-            with open(downloaded_path, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    sha.update(chunk)
-        except OSError as e:
-            print(f"  [warning] Failed to hash {downloaded_path}: {e}")
-            return None
-
-        sha256_val = sha.hexdigest()
-
-        # Deduplication check
-        with lock:
-            if sha256_val in seen_hashes:
-                duplicate = True
-            else:
-                seen_hashes.add(sha256_val)
-                duplicate = False
-        if duplicate:
-            print(f"  [skip] {m.id} is a duplicate (SHA256 already exists in seed corpus)")
-            # Clean up duplicate file to save disk space
+    sha = sha256_file(downloaded)
+    with shared.lock:
+        duplicate = sha in shared.seen_hashes
+        if not duplicate:
+            shared.seen_hashes.add(sha)
+    if duplicate:
+        log(f"  [skip] {m.id} is a duplicate (SHA256 already in corpus)")
+        # Only delete a copy at a different path. The same path is the copy the
+        # manifest already records, and deleting it would lose that model.
+        if os.path.abspath(downloaded) != os.path.abspath(dest_path):
             try:
-                os.remove(downloaded_path)
+                os.remove(downloaded)
             except OSError:
                 pass
-            return None
+        return None
 
-        metadata = {
-            "repo_id": m.id,
-            "likes": likes,
-            "downloads": downloads,
-            "size": size,
-            "sha256": sha256_val,
-            "local_path": os.path.relpath(downloaded_path, start=os.path.dirname(out_dir)),
-            "cluster": cluster,
-            "format": "pt",
-            "provenance": {
-                "source": "Hugging Face Hub",
-                "url": f"https://huggingface.co/{m.id}/blob/main/pytorch_model.bin",
-                "crawled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }
-        }
-        with lock:
-            crawled.append(metadata)
-        print(f"  [success] Saved to {metadata['local_path']} | SHA256: {metadata['sha256'][:16]}...")
-        return metadata
+    md = record(sha, downloaded, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    log(f"  [success] {md['local_path']} | SHA256 {sha[:16]}...")
+    return md
 
-    import concurrent.futures
-    import itertools
 
-    # Process the scan in small batches so we stop as soon as `limit` unique
-    # models are collected instead of queueing the whole scan (scan_cap) into
-    # the pool — which would download far more than `limit`. Batch size bounds
-    # the worst-case overshoot; skipped candidates (no pytorch_model.bin,
-    # too large, flagged) drain in milliseconds, so only genuine downloads
-    # occupy the pool.
-    batch_size = max(2 * workers, 4)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        it = iter(models)
-        while True:
-            batch = list(itertools.islice(it, batch_size))
-            if not batch:
-                break
-            futures: dict[concurrent.futures.Future, str] = {
-                ex.submit(_process, m): m.id for m in batch
-            }
-            for fut in concurrent.futures.as_completed(futures):
-                fut.result()  # exceptions are swallowed inside _process
-            with lock:
-                if len(crawled) >= limit:
+def run_jobs(api: HfApi, jobs: list[Job], shared: Shared, args) -> None:
+    """Drive all jobs through one thread pool, round-robin, without over-submitting.
+
+    Listing is lazy, so each job's model iterator is advanced only when the pool
+    has room. A job stops once it has accepted `limit` models (or its listing is
+    exhausted); overshoot is bounded by the pool size and trimmed by the cap.
+    """
+    for job in jobs:
+        job.models = iter(call_api_with_retry(
+            api.list_models, filter=job.cluster, sort="likes",
+            limit=args.scan_cap, full=True))
+
+    max_inflight = max(2 * args.workers, 4)
+    inflight: dict[cf.Future, Job] = {}
+    active = list(jobs)
+    with cf.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        while active or inflight:
+            # Top up the pool, cycling through jobs so every cluster/format advances.
+            while len(inflight) < max_inflight and active:
+                progressed = False
+                for job in list(active):
+                    # Stop on accepted models only: rejected candidates must not use up the
+                    # budget. In-flight overshoot is bounded by max_inflight and trimmed later.
+                    if len(job.accepted) >= job.limit:
+                        active.remove(job)
+                        continue
+                    try:
+                        m = next(job.models)
+                    except StopIteration:
+                        active.remove(job)
+                        continue
+                    except Exception as e:  # listing failed mid-way; drop this job only
+                        log(f"[error] listing {job.key} failed: {e}")
+                        active.remove(job)
+                        continue
+                    fut = pool.submit(_safe_process, api, job, m, shared, args)
+                    inflight[fut] = job
+                    job.pending += 1
+                    progressed = True
+                    if len(inflight) >= max_inflight:
+                        break
+                if not progressed:
                     break
-
-    # Preserve the highest-likes-first preference (scan order), cap at limit.
-    crawled.sort(key=lambda r: r["likes"], reverse=True)
-    crawled = crawled[:limit]
-    print(f"[crawl] Cluster {cluster} complete: {len(crawled)} models (capped at {limit})")
-    return crawled
-
-
-# GGUF-specific constants
-GGUF_FILENAMES = [
-    "model.gguf",
-    "ggml-model.gguf",
-    "model-q4_0.gguf",
-    "model-q4_1.gguf",
-    "model-q5_0.gguf",
-    "model-q5_1.gguf",
-    "model-q8_0.gguf",
-    "model-f16.gguf",
-    "model-f32.gguf",
-]
-
-# Cluster filter mapping for HF Hub (some clusters have different filter names)
-CLUSTER_FILTER_MAP = {
-    "text-generation": "text-generation",
-    "text-classification": "text-classification",
-    "feature-extraction": "feature-extraction",
-    "token-classification": "token-classification",
-    "question-answering": "question-answering",
-}
-
-
-def has_gguf_file(model) -> bool:
-    """True if the model's sibling list advertises a GGUF file."""
-    for sib in (getattr(model, "siblings", None) or []):
-        rfilename = getattr(sib, "rfilename", None)
-        if rfilename and rfilename.endswith(".gguf"):
-            return True
-    return False
-
-
-def get_gguf_file_info(api: HfApi, repo_id: str) -> list[dict[str, Any]]:
-    """Query repository for all GGUF files with metadata."""
-    time.sleep(0.5)
-    try:
-        info = call_api_with_retry(api.model_info, repo_id, files_metadata=True, securityStatus=True)
-        gguf_files = []
-        for sib in (info.siblings or []):
-            rfilename = getattr(sib, "filename", None) or getattr(sib, "rfilename", None)
-            if rfilename and rfilename.endswith(".gguf"):
-                gguf_files.append({
-                    "path": rfilename,
-                    "size": getattr(sib, "size", None),
-                    "lfs": getattr(sib, "lfs", None),
-                    "security": getattr(info, "security_repo_status", None),
-                })
-        return gguf_files
-    except Exception as e:
-        print(f"  [info] Could not get GGUF file tree for {repo_id}: {e}")
-        return []
-
-
-def crawl_cluster_gguf(
-    api: HfApi,
-    cluster: str,
-    limit: int,
-    max_size: int,
-    out_dir: str,
-    seen_hashes: set[str],
-    scan_cap: int = 10000,
-    workers: int = 6,
-) -> list[dict[str, Any]]:
-    """Crawl benign GGUF models for a specific task cluster."""
-    print(f"\n[crawl-gguf] Starting crawl for cluster: {cluster} "
-          f"(target limit: {limit}, max_size: {max_size} bytes, "
-          f"scan_cap: {scan_cap}, workers: {workers})")
-
-    crawled: list[dict[str, Any]] = []
-    try:
-        models = call_api_with_retry(
-            api.list_models,
-            filter=CLUSTER_FILTER_MAP.get(cluster, cluster),
-            sort="likes",
-            limit=scan_cap,
-            full=True,
-        )
-    except Exception as e:
-        print(f"[error] Failed to list models for {cluster}: {e}")
-        return []
-
-    lock = threading.Lock()
-
-    def _process_gguf(m) -> dict[str, Any] | None:
-        if getattr(m, "private", False) or getattr(m, "gated", False) or getattr(m, "disabled", None):
-            return None
-
-        if not has_gguf_file(m):
-            return None
-
-        gguf_files = get_gguf_file_info(api, m.id)
-        if not gguf_files:
-            return None
-
-        # Prefer smaller quantization (q4_0, q4_1) for benign corpus
-        gguf_files.sort(key=lambda x: x.get("size") or float("inf"))
-        finfo = gguf_files[0]
-
-        if is_security_unsafe(finfo.get("security")):
-            print(f"  [skip] {m.id} flagged security-unsafe by HuggingFace; excluding")
-            return None
-
-        size = finfo["size"]
-        if size is None and finfo["lfs"]:
-            size = finfo["lfs"].size
-        if size is None or size > max_size:
-            return None
-
-        safe_repo_name = m.id.replace("/", "_")
-        dest_dir = os.path.join(out_dir, cluster, safe_repo_name)
-        os.makedirs(dest_dir, exist_ok=True)
-        dest_path = os.path.join(dest_dir, os.path.basename(finfo["path"]))
-        likes = getattr(m, "likes", 0)
-        downloads = getattr(m, "downloads", 0)
-
-        if os.path.exists(dest_path):
-            sha = hashlib.sha256()
-            with open(dest_path, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    sha.update(chunk)
-            sha256_val = sha.hexdigest()
-            with lock:
-                if sha256_val in seen_hashes:
-                    return None
-                seen_hashes.add(sha256_val)
-                crawled.append({
-                    "repo_id": m.id,
-                    "likes": likes,
-                    "downloads": downloads,
-                    "size": os.path.getsize(dest_path),
-                    "sha256": sha256_val,
-                    "local_path": os.path.relpath(dest_path, start=os.path.dirname(out_dir)),
-                    "cluster": cluster,
-                    "format": "gguf",
-                    "provenance": {
-                        "source": "Hugging Face Hub",
-                        "url": f"https://huggingface.co/{m.id}/blob/main/{finfo['path']}",
-                        "crawled_at": time.strftime(
-                            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(dest_path))),
-                    },
-                })
-            print(f"  [backfill] {m.id} recorded from existing download "
-                  f"({os.path.getsize(dest_path)} bytes)")
-            return None
-
-        print(f"[crawl-gguf] Downloading {m.id}/{finfo['path']} ({size / (1024*1024):.2f} MB)...")
-        try:
-            time.sleep(0.5)
-            downloaded_path = call_api_with_retry(
-                hf_hub_download,
-                repo_id=m.id,
-                filename=finfo["path"],
-                local_dir=dest_dir,
-            )
-        except Exception as e:
-            print(f"  [warning] Failed to download {m.id}: {e}")
-            return None
-
-        sha = hashlib.sha256()
-        try:
-            with open(downloaded_path, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    sha.update(chunk)
-        except OSError as e:
-            print(f"  [warning] Failed to hash {downloaded_path}: {e}")
-            return None
-
-        sha256_val = sha.hexdigest()
-
-        with lock:
-            if sha256_val in seen_hashes:
-                print(f"  [skip] {m.id} is a duplicate (SHA256 already exists in seed corpus)")
-                try:
-                    os.remove(downloaded_path)
-                except OSError:
-                    pass
-                return None
-            seen_hashes.add(sha256_val)
-
-        metadata = {
-            "repo_id": m.id,
-            "likes": likes,
-            "downloads": downloads,
-            "size": size,
-            "sha256": sha256_val,
-            "local_path": os.path.relpath(downloaded_path, start=os.path.dirname(out_dir)),
-            "cluster": cluster,
-            "format": "gguf",
-            "provenance": {
-                "source": "Hugging Face Hub",
-                "url": f"https://huggingface.co/{m.id}/blob/main/{finfo['path']}",
-                "crawled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }
-        }
-        with lock:
-            crawled.append(metadata)
-        print(f"  [success] Saved to {metadata['local_path']} | SHA256: {metadata['sha256'][:16]}...")
-        return metadata
-
-    import concurrent.futures
-    import itertools
-
-    batch_size = max(2 * workers, 4)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        it = iter(models)
-        while True:
-            batch = list(itertools.islice(it, batch_size))
-            if not batch:
+            if not inflight:
                 break
-            futures: dict[concurrent.futures.Future, str] = {
-                ex.submit(_process_gguf, m): m.id for m in batch
-            }
-            for fut in concurrent.futures.as_completed(futures):
-                fut.result()
-            with lock:
-                if len(crawled) >= limit:
-                    break
-
-    crawled.sort(key=lambda r: r["likes"], reverse=True)
-    crawled = crawled[:limit]
-    print(f"[crawl-gguf] Cluster {cluster} complete: {len(crawled)} models (capped at {limit})")
-    return crawled
+            done, _ = cf.wait(inflight, return_when=cf.FIRST_COMPLETED)
+            for fut in done:
+                job = inflight.pop(fut)
+                job.pending -= 1
+                md = fut.result()
+                if md is not None:
+                    job.accepted.append(md)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--clusters", default="text-generation,text-classification,feature-extraction,token-classification,question-answering",
-                    help="comma-separated list of task clusters to crawl")
-    ap.add_argument("--limit-per-cluster", type=int, default=25,
-                    help="maximum number of models to crawl per cluster")
-    ap.add_argument("--max-size", type=int, default=134217728,
-                    help="maximum size of model file in bytes (default 128MB)")
-    ap.add_argument("--out-dir", default="data/crawled",
-                    help="output directory to save files and manifest")
-    ap.add_argument("--scan-cap", type=int, default=20000,
-                    help="maximum number of models to scan per cluster before giving up")
-    ap.add_argument("--workers", type=int, default=8,
-                    help="parallel worker threads for per-model processing "
-                         "(metadata lookup + download + hash); scans stay sequential")
-    ap.add_argument("--format", choices=["pt", "gguf", "both"], default="both",
-                    help="which formats to crawl: pt (pytorch_model.bin), gguf (*.gguf), or both")
-    args = ap.parse_args()
+def _safe_process(api, job, m, shared, args):
+    try:
+        return process_candidate(api, job, m, shared, args)
+    except Exception as e:  # one bad repo must not stop the crawl
+        log(f"  [error] {getattr(m, 'id', '?')}: {e}")
+        return None
 
-    api = HfApi()
-    clusters = [c.strip() for c in args.clusters.split(",") if c.strip()]
 
-    seen_hashes = set()
-    all_metadata = []
-    manifest_path = os.path.join(args.out_dir, "seed_manifest.json")
-    if os.path.exists(manifest_path):
+# --------------------------------------------------------------------------- #
+# Demo GGUF corpus (--demo-gguf)
+# --------------------------------------------------------------------------- #
+
+def _fetch_demo(url: str, dest: str, attempts: int = 8) -> str:
+    """Stream one file to ``dest`` with retries; skips files already present."""
+    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+        return "skip"
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    part = dest + ".part"
+    for attempt in range(1, attempts + 1):
         try:
-            with open(manifest_path) as f:
-                existing = json.load(f)
-            for m in existing.get("models", []):
-                if m.get("sha256"):
-                    seen_hashes.add(m["sha256"])
-            all_metadata = existing.get("models", [])
-            print(f"[crawl] Resuming: {len(all_metadata)} models already in manifest, "
-                  f"{len(seen_hashes)} known hashes")
-        except Exception as e:
-            print(f"[warning] Could not read existing manifest {manifest_path}: {e}")
+            req = urllib.request.Request(url, headers={"User-Agent": "regenbench-crawl"})
+            with urllib.request.urlopen(req, timeout=120) as resp, open(part, "wb") as f:
+                while True:
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            os.replace(part, dest)
+            return "ok"
+        except OSError as e:  # URLError, SSL EOF and resets are OSError subclasses
+            if attempt == attempts:
+                raise
+            log(f"[retry] {os.path.basename(dest)}: {e} (attempt {attempt}/{attempts})")
+            time.sleep(min(30, 3 * attempt))
+    raise RuntimeError("unreachable")
 
-    # Crawl PT models
-    if args.format in ("pt", "both"):
-        for cluster in clusters:
-            cluster_metadata = crawl_cluster(
-                api,
-                cluster=cluster,
-                limit=args.limit_per_cluster,
-                max_size=args.max_size,
-                out_dir=args.out_dir,
-                seen_hashes=seen_hashes,
-                scan_cap=args.scan_cap,
-                workers=args.workers,
-            )
-            all_metadata.extend(cluster_metadata)
 
-    # Crawl GGUF models
-    if args.format in ("gguf", "both"):
-        for cluster in clusters:
-            cluster_metadata = crawl_cluster_gguf(
-                api,
-                cluster=cluster,
-                limit=args.limit_per_cluster,
-                max_size=args.max_size,
-                out_dir=args.out_dir,
-                seen_hashes=seen_hashes,
-                scan_cap=args.scan_cap,
-                workers=args.workers,
-            )
-            all_metadata.extend(cluster_metadata)
+def crawl_demo_gguf(out_dir: str, workers: int) -> int:
+    total = 0
+    missing: list[str] = []
+    with cf.ThreadPoolExecutor(max_workers=min(workers, 4)) as pool:  # GitHub/HF throttle hard
+        futs = {
+            pool.submit(_fetch_demo, url, os.path.join(out_dir, rel)): rel
+            for url, rel in DEMO_GGUF_SOURCES
+        }
+        for fut in cf.as_completed(futs):
+            rel = futs[fut]
+            try:
+                status = fut.result()
+            except Exception as e:
+                log(f"[warning] {rel}: {e}")
+                missing.append(rel)
+                continue
+            size = os.path.getsize(os.path.join(out_dir, rel))
+            total += size
+            log(f"{status:4s} {rel:45s} {size / 1e6:8.2f} MB")
+    log(f"demo GGUF corpus: {out_dir} ({total / 1e6:.1f} MB)")
+    if missing:
+        log(f"[crawl] {len(missing)} demo file(s) still missing; rerun the same command to retry: "
+            + ", ".join(missing))
+        return 1
+    return 0
 
-    # Balance counts check
-    summary_counts = {}
-    format_counts = {"pt": 0, "gguf": 0}
-    for c in clusters:
-        pt_count = sum(1 for m in all_metadata if m["cluster"] == c and m.get("format", "pt") == "pt")
-        gguf_count = sum(1 for m in all_metadata if m["cluster"] == c and m.get("format") == "gguf")
-        summary_counts[c] = {"pt": pt_count, "gguf": gguf_count, "total": pt_count + gguf_count}
-        format_counts["pt"] += pt_count
-        format_counts["gguf"] += gguf_count
 
-    # Save final versioned seed manifest (T2.5)
-    manifest = {
-        "schema_version": "1.0",
-        "dataset_name": "ReGenBench Seed Corpus",
-        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "summary": {
-            "total_models": len(all_metadata),
-            "formats": format_counts,
-            "clusters": summary_counts,
-        },
-        "models": all_metadata,
-    }
+# --------------------------------------------------------------------------- #
+# Manifest
+# --------------------------------------------------------------------------- #
 
-    manifest_path = os.path.join(args.out_dir, "seed_manifest.json")
-    os.makedirs(args.out_dir, exist_ok=True)
-    with open(manifest_path, "w") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
+def load_manifest(path: str) -> tuple[list[dict[str, Any]], set[str]]:
+    if not os.path.exists(path):
+        return [], set()
+    try:
+        with open(path) as f:
+            existing = json.load(f)
+    except Exception as e:
+        log(f"[warning] could not read existing manifest {path}: {e}")
+        return [], set()
+    models = existing.get("models", [])
+    hashes = {m["sha256"] for m in models if m.get("sha256")}
+    log(f"[crawl] resuming: {len(models)} models in manifest, {len(hashes)} known hashes")
+    return models, hashes
 
-    # Prune parallel-overshoot / dedup-loser checkpoints so the on-disk corpus
-    # matches the manifest exactly (the parallel crawl may have downloaded more
-    # than `limit` per cluster before the truncation took effect).
-    kept_local = {m.get("local_path") for m in all_metadata if m.get("local_path")}
-    pruned = 0
-    for dirpath, _dirs, names in os.walk(args.out_dir):
+
+def orphan_files(out_dir: str, kept_local: set[str]) -> list[str]:
+    """Checkpoints on disk that the manifest does not list. Read-only."""
+    out = []
+    for dirpath, _dirs, names in os.walk(out_dir):
         for n in names:
-            if n not in ("pytorch_model.bin",):
-                # For GGUF files, check extension
-                if not any(n.endswith(ext) for ext in [".gguf"]):
-                    continue
+            if n == "pytorch_model.bin" or n.endswith(".gguf"):
+                p = os.path.join(dirpath, n)
+                if os.path.relpath(p, start=os.path.dirname(out_dir)) not in kept_local:
+                    out.append(p)
+    return out
+
+
+def prune_unlisted(out_dir: str, kept_local: set[str]) -> int:
+    """Delete checkpoints on disk that the manifest does not list (overshoot / dupes)."""
+    pruned = 0
+    for dirpath, _dirs, names in os.walk(out_dir):
+        for n in names:
+            if not (n == "pytorch_model.bin" or n.endswith(".gguf")):
+                continue
             p = os.path.join(dirpath, n)
-            rel = os.path.relpath(p, start=os.path.dirname(args.out_dir))
+            rel = os.path.relpath(p, start=os.path.dirname(out_dir))
             if rel in kept_local:
                 continue
             try:
@@ -651,14 +449,147 @@ def main() -> int:
                 pruned += 1
             except OSError:
                 pass
-    if pruned:
-        print(f"[crawl] Pruned {pruned} overshoot/dedup checkpoint(s) not in the manifest.")
+    return pruned
 
-    print(f"\n[crawl] Crawl complete. Downloaded {len(all_metadata)} total models.")
-    for c, counts in summary_counts.items():
-        print(f"  - {c}: {counts['total']} models (pt: {counts['pt']}, gguf: {counts['gguf']})")
-    print(f"  Total by format: pt={format_counts['pt']}, gguf={format_counts['gguf']}")
-    print(f"[crawl] Seed manifest written to {manifest_path}")
+
+def adopt_orphans(out_dir: str, known: set[str], listed_locals: set[str]) -> list[dict[str, Any]]:
+    """Record checkpoints on disk that the manifest does not list (no API calls).
+
+    Repo id is taken from the directory name (``_`` for ``/``), cluster from the
+    first path component, format from the extension. ``likes``/``downloads`` stay 0.
+    Files whose hash is already recorded are left alone (duplicates stay on disk).
+    """
+    adopted: list[dict[str, Any]] = []
+    root = os.path.dirname(out_dir)
+    for dirpath, _dirs, names in os.walk(out_dir):
+        for n in sorted(names):
+            if not (n == "pytorch_model.bin" or n.endswith(".gguf")):
+                continue
+            path = os.path.join(dirpath, n)
+            rel = os.path.relpath(path, start=root)
+            if rel in listed_locals:
+                continue
+            parts = os.path.relpath(path, start=out_dir).split(os.sep)
+            if len(parts) < 3:
+                continue
+            cluster, repo_dir = parts[0], parts[1]
+            sha = sha256_file(path)
+            if sha in known:
+                continue
+            known.add(sha)
+            fmt = "pt" if n == "pytorch_model.bin" else "gguf"
+            adopted.append({
+                "repo_id": repo_dir.replace("_", "/", 1),
+                "likes": 0,
+                "downloads": 0,
+                "size": os.path.getsize(path),
+                "sha256": sha,
+                "local_path": rel,
+                "cluster": cluster,
+                "format": fmt,
+                "provenance": {
+                    "source": "Hugging Face Hub",
+                    "url": f"https://huggingface.co/{repo_dir.replace('_', '/', 1)}",
+                    "crawled_at": time.strftime(
+                        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(path))),
+                },
+            })
+    return adopted
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--clusters", default=",".join(CLUSTERS),
+                    help="comma-separated task clusters")
+    ap.add_argument("--limit-per-cluster", type=int, default=25,
+                    help="target total models per cluster and format (manifest entries count)")
+    ap.add_argument("--max-size", type=int, default=134217728,
+                    help="skip files larger than this many bytes (default 128 MiB)")
+    ap.add_argument("--out-dir", default="data/crawled", help="corpus and manifest directory")
+    ap.add_argument("--scan-cap", type=int, default=20000,
+                    help="models to scan per cluster listing, most-liked first")
+    ap.add_argument("--workers", type=int, default=16,
+                    help="total download/metadata threads shared by all jobs")
+    ap.add_argument("--pace", type=float, default=0.0,
+                    help="seconds to sleep before each candidate (0 = rely on 429 retry)")
+    ap.add_argument("--format", choices=["pt", "gguf", "both"], default="both")
+    ap.add_argument("--adopt-orphans", action="store_true",
+                    help="also record checkpoints on disk that the manifest does not list "
+                         "(no API calls; likes/downloads stay 0)")
+    ap.add_argument("--demo-gguf", action="store_true",
+                    help="fetch the small demo GGUF set (TinyLlama + llama.cpp vocab) "
+                         "into --out-dir instead of crawling the Hub")
+    args = ap.parse_args()
+
+    if args.demo_gguf:
+        return crawl_demo_gguf(args.out_dir, args.workers)
+
+    clusters = [c.strip() for c in args.clusters.split(",") if c.strip()]
+    fmts = ["pt", "gguf"] if args.format == "both" else [args.format]
+    manifest_path = os.path.join(args.out_dir, "seed_manifest.json")
+    prior, known = load_manifest(manifest_path)
+    shared = Shared(seen_hashes=known)
+
+    # --limit-per-cluster is a TOTAL per (cluster, format). Models already in the
+    # manifest count toward it, so a rerun only fills the gap.
+    have: dict[tuple[str, str], int] = {}
+    for m in prior:
+        k = (m["cluster"], m.get("format", "pt"))
+        have[k] = have.get(k, 0) + 1
+    jobs = [Job(cluster=c, fmt=f, limit=max(0, args.limit_per_cluster - have.get((c, f), 0)))
+            for c in clusters for f in fmts]
+    for job in jobs:
+        log(f"[crawl] {job.key}: {have.get((job.cluster, job.fmt), 0)} in manifest, "
+            f"need {job.limit} more")
+    t0 = time.time()
+    run_jobs(HfApi(), jobs, shared, args)
+
+    new_models: list[dict[str, Any]] = []
+    for job in jobs:
+        kept = sorted(job.accepted, key=lambda r: r["likes"], reverse=True)[:job.limit]
+        new_models.extend(kept)
+        log(f"[crawl] {job.key}: {len(kept)} new")
+
+    all_models = prior + new_models
+    if args.adopt_orphans:
+        known = {m["sha256"] for m in all_models if m.get("sha256")}
+        listed = {m["local_path"] for m in all_models if m.get("local_path")}
+        adopted = adopt_orphans(args.out_dir, known, listed)
+        log(f"[crawl] adopted {len(adopted)} checkpoint(s) found on disk")
+        all_models = all_models + adopted
+    fmt_counts = {"pt": 0, "gguf": 0}
+    cluster_counts: dict[str, dict[str, int]] = {}
+    for m in all_models:
+        fmt = m.get("format", "pt")
+        fmt_counts[fmt] = fmt_counts.get(fmt, 0) + 1
+        c = cluster_counts.setdefault(m["cluster"], {"pt": 0, "gguf": 0, "total": 0})
+        c[fmt] = c.get(fmt, 0) + 1
+        c["total"] += 1
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    manifest = {
+        "schema_version": "1.1",
+        "dataset_name": "ReGenBench Seed Corpus",
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "summary": {"total_models": len(all_models), "formats": fmt_counts,
+                    "clusters": cluster_counts},
+        "models": all_models,
+    }
+    with open(manifest_path, "w") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+
+    # Never delete here: files missing from the manifest may be real downloads
+    # from an interrupted run. Report them so they can be re-listed or removed by hand.
+    kept_local = {m["local_path"] for m in all_models if m.get("local_path")}
+    orphans = orphan_files(args.out_dir, kept_local)
+    if orphans:
+        log(f"[crawl] {len(orphans)} checkpoint(s) on disk are not in the manifest "
+            f"(kept; rerun to backfill them): e.g. {orphans[0]}")
+
+    log(f"\n[crawl] done in {time.time() - t0:.0f}s: {len(new_models)} new, "
+        f"{len(all_models)} total (pt={fmt_counts.get('pt', 0)}, gguf={fmt_counts.get('gguf', 0)})")
+    log(f"[crawl] manifest: {manifest_path}")
     return 0
 
 
