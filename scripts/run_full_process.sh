@@ -78,13 +78,13 @@ step_preconditions() {
 }
 
 # ---------------------------------------------------------------------------
-# 01 — Crawl 100 real benign models (5 clusters x 20) + link flat corpus
+# 01 — Crawl 304 real benign models (PT + GGUF, 5 clusters x 25 x 2 formats) + link flat corpus
 # ---------------------------------------------------------------------------
 step_crawl() {
     python3 scripts/crawl_benign.py \
         --clusters text-generation,text-classification,feature-extraction,token-classification,question-answering \
         --limit-per-cluster 25 --max-size 134217728 --out-dir data/crawled \
-        --scan-cap 20000 --workers 8
+        --scan-cap 20000 --workers 16
 
     mkdir -p real_benign_corpus/all_pt real_benign_corpus/all_gguf
     while IFS= read -r f; do
@@ -210,7 +210,7 @@ verify_evaluate() {
 # 07 — GGUF attack surface (format-complexity demo)
 # ---------------------------------------------------------------------------
 step_gguf() {
-    python3 scripts/crawl_gguf.py
+    python3 scripts/crawl_benign.py --demo-gguf --out-dir data/gguf_benign_corpus
     python3 scripts/run_task3_demo.py --backend docker
     python3 scripts/demo_task3.py --backend docker
     python3 scripts/insert_gguf_into_campaign.py

@@ -37,7 +37,7 @@ Campaign loop lives in `scripts/run_fuzzing_campaign.py`; per-candidate verdicts
   committed `oracle-calibrated/pt/` (fallback), all source.
 - Oracle model dir default is now `real_benign_corpus/oracle-calibrated/pt` (fresh
   recalibration on the 304-model corpus with disjoint train/eval split; committed v1–v5 kept as fallback).
-- Step-by-step guide: `QUICKSTART.md`, and the doc index in `README.md` (Docs table).
+- Step-by-step guide: the Full reproduction section of `README.md`.
 
 ## Hypothesis status (current, post-reset fresh run)
 
@@ -144,7 +144,7 @@ for d in base picklescan modelscan fickling modeltracer dynahug gguf; do contain
 1. Edit the code.
 2. `uv run python -m pytest tests/ -x -q` (fast, host-only).
 3. `python scripts/run_pilot_campaign.py --quick --attack-families gadget,overwritten,external,indirect_chain,pypi_injected` for a small end-to-end check.
-4. Follow `docs/QUICKSTART.md` for the full pipeline (crawl 304 → oracle → campaigns → eval → shelf-life).
+4. Follow the Full reproduction section of `README.md` for the full pipeline (crawl 304 → oracle → campaigns → eval → shelf-life).
 5. Full ablation only when the quick run behaves: `bash run_fitness_ablation_experiment.sh`, then triage with `scripts/analyze_fitness_ablation.py --db data/regenbench_campaign.db`.
 
 ## Dashboard

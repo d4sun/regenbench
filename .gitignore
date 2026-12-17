@@ -14,7 +14,7 @@ mlruns/
 # Seed corpus model files
 data/crawled/*/
 
-# Crawled GGUF corpus (large model binaries, regenerable via scripts/crawl_gguf.py)
+# Crawled GGUF corpus (large model binaries, regenerable via scripts/crawl_benign.py --demo-gguf)
 data/gguf_benign_corpus/
 
 # MalHug real malicious corpus (large model binaries; manifest is committed)
