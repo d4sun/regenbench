@@ -132,7 +132,7 @@ def check(calib_report: dict, corpus: dict[str, dict], split_file: str | None = 
                     "format": fmt,
                     "repo": repo,
                     "note": f"model scored by the FP study was part of the "
-                            f"{f} calibration pool (recorded {kind.split('-')[1]} list)",
+                            f"{fmt} calibration pool (recorded {kind.split('-')[1]} list)",
                 })
 
     legacy = LEGACY_VALIDATION
