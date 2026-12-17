@@ -1,8 +1,7 @@
 # ReGenBench — Quickstart Guide
 
 What to do, in order, from a clean checkout. Every step names its command, the
-artifact it produces, and how to verify it succeeded. The notebooks in
-[`notebooks/`](notebooks/README.md) wrap exactly these commands interactively.
+artifact it produces, and how to verify it succeeded.
 The measured outcomes are in [`RESULTS.md`](RESULTS.md).
 
 Estimated wall time on a machine with `docker` and the built images:
@@ -108,9 +107,6 @@ python3 scripts/run_evaluation_suite.py --db data/regenbench_campaign.db \
   --corpus-dir real_benign_corpus/all_pt --fp-sample 100   # slow FP/monitor docker scans
 python3 scripts/triage_bypasses.py                      # -> docs/triage-report.md
 python3 scripts/benchmark_perf.py                       # -> docs/perf-report.md
-
-# Per-step charts (charts/<NN>_<step>/*.png; skips missing data)
-python3 scripts/generate_charts.py
 ```
 - Headline numbers (including GGUF: ggufref 7/10 vs modelscan 0/10, 3
   obfuscated-SSTI confirmed bypasses, FP 0/24)
@@ -137,7 +133,4 @@ python3 scripts/save_results.py --db data/regenbench_campaign.db --corpus-dir re
 ```
 
 See [`README.md`](README.md) for the overview, [`IMPLEMENTATION.md`](IMPLEMENTATION.md)
-for how it works, [`RESULTS.md`](RESULTS.md) for the latest measured numbers, and
-[`docs/full-implementation-guide.md`](docs/full-implementation-guide.md) for the
-complete step-by-step runbook (including ablations, GGUF, defense, disclosure,
-and per-step charts).
+for how it works, and [`RESULTS.md`](RESULTS.md) for the latest measured numbers.

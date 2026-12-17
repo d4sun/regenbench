@@ -37,8 +37,7 @@ Campaign loop lives in `scripts/run_fuzzing_campaign.py`; per-candidate verdicts
   committed `oracle-calibrated/pt/` (fallback), all source.
 - Oracle model dir default is now `real_benign_corpus/oracle-calibrated/pt` (fresh
   recalibration on the 304-model corpus with disjoint train/eval split; committed v1–v5 kept as fallback).
-- Interactive guides: `notebooks/` (thin subprocess wrappers around every script),
-  `QUICKSTART.md`, and the doc index in `README.md` (Docs table).
+- Step-by-step guide: `QUICKSTART.md`, and the doc index in `README.md` (Docs table).
 
 ## Hypothesis status (current, post-reset fresh run)
 
@@ -91,7 +90,6 @@ Containers: `containers/<name>/` build skinned `regenbench/<name>` images; all s
 ## Known bugs / open items
 
 - `pypi_injected` is registered in `FAMILY_TEMPLATES` and `FAMILY_LABELS` (fixed in this branch). If a `KeyError` on `FAMILY_LABELS[attack_family]` appears, a family is missing from `pipeline/templates.py`.
-- `EnsembleOracle.validate_torch` (`pipeline/oracle_ensemble.py`) is **deprecated**: the old AND-gate (`dynahug and anomaly and executed`) suppresses true positives. Bypass confirmation is trigger-execution only; DynaHug is a supplementary `decision_score` signal. The module imports sklearn at top; do not import where sklearn is absent.
 - `pre_filter` downgrades non-admitted artifacts to a benign oracle verdict (runner.py) — intended fail-open for malformed bytes, but it can blunt confirmation for obfuscated candidates; treat as an open question (plan Phase 2 note).
 - Baseline environment: no `podman` (only `docker`), Python 3.14.7, no `sklearn`/`torch` on host. Container campaigns must run on the lab machine; unit tests here avoid those module paths.
 - DynaHug recalibrated oracle shows a 74% benign rate on 100-model validation (spread=0.07, std=0.01); the pre-trained OCSVM collapsed to -1.3489 constant. Recalibration on disjoint train split (148/156) with differential baseline subtraction fixed this. That is why validity/plausibility (not DynaHug) gates confirmation.
@@ -118,8 +116,6 @@ Containers: `containers/<name>/` build skinned `regenbench/<name>` images; all s
 ## Common commands
 
 ```bash
-# interactive guides (thin subprocess wrappers around every script)
-jupyter nbconvert --to notebook --execute --inplace notebooks/*.ipynb   # or: jupyter lab notebooks/
 # crawl 304 real models (5 clusters x 25 x 2 formats, resumable; backfills existing files)
 python scripts/crawl_benign.py --clusters text-generation,text-classification,feature-extraction,token-classification,question-answering --limit-per-cluster 25 --max-size 134217728 --out-dir data/crawled --scan-cap 20000 --workers 8 --format both
 # fitness ablation (guided vs unguided, 5 replicates; needs docker+images)
@@ -145,5 +141,5 @@ for d in base picklescan modelscan fickling modeltracer dynahug gguf; do contain
 1. Edit the code.
 2. `python -m pytest tests/ -x -q` (fast, host-only).
 3. `python scripts/run_pilot_campaign.py --quick --attack-families gadget,overwritten,external,indirect_chain,pypi_injected` for a small end-to-end check.
-4. Follow `docs/QUICKSTART.md` / `notebooks/` for the full pipeline (crawl 304 → oracle → campaigns → eval → shelf-life).
+4. Follow `docs/QUICKSTART.md` for the full pipeline (crawl 304 → oracle → campaigns → eval → shelf-life).
 5. Full ablation only when the quick run behaves: `bash run_fitness_ablation_experiment.sh`, then triage with `scripts/analyze_fitness_ablation.py --db data/regenbench_campaign.db`.
