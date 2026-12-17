@@ -31,6 +31,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from pipeline import checkpoint  # noqa: E402
 from pipeline.scanners import run_scan  # noqa: E402
 
 
@@ -80,7 +81,21 @@ def main() -> int:
 
     results = []
     t0 = time.time()
+    # Per-model checkpoint: a rerun after a crash scores only the models not yet done.
+    ckpt = str(Path(args.out) if args.out else
+               Path(args.model_dir) / f"fp-eval-{args.role}.json") + ".partial.jsonl"
+    done = checkpoint.load(ckpt)
+    if done:
+        print(f"[resume] {len(done)} model(s) already scored in {ckpt}")
     for i, art in enumerate(artifacts, 1):
+        repo = Path(art).name
+        # Errors are often transient (timeouts, container hiccups): retry them on a rerun.
+        if art in done and done[art].get("verdict") != "error":
+            rec = checkpoint.strip_key(done[art])
+            results.append(rec)
+            s = f"{rec['decision_score']:+.4f}" if isinstance(rec.get("decision_score"), (int, float)) else "  n/a"
+            print(f"  [{i}/{len(artifacts)}] {repo[:58]:<58} {rec['verdict']:<10} {s} (resumed)")
+            continue
         gguf_ref = (args.format == "gguf")
         out, err = run_scan(args.backend, f"{image}:latest", art,
                             timeout=args.timeout,
@@ -88,10 +103,11 @@ def main() -> int:
                             gguf_ref=gguf_ref)
         verdict = "error" if err or out is None else out.get("verdict")
         score = None if err or out is None else out.get("decision_score")
-        repo = Path(art).name
-        results.append({"artifact": repo, "verdict": verdict,
-                        "decision_score": score,
-                        "exit_code": None if err or out is None else out.get("exit_code")})
+        rec = {"artifact": repo, "verdict": verdict,
+               "decision_score": score,
+               "exit_code": None if err or out is None else out.get("exit_code")}
+        checkpoint.append(ckpt, art, rec)
+        results.append(rec)
         s = f"{score:+.4f}" if isinstance(score, (int, float)) else "  n/a"
         print(f"  [{i}/{len(artifacts)}] {repo[:58]:<58} {verdict:<10} {s}")
         sys.stdout.flush()
@@ -130,6 +146,7 @@ def main() -> int:
     out_path = Path(args.out) if args.out else \
         Path(args.model_dir) / f"fp-eval-{args.role}.json"
     out_path.write_text(json.dumps(summary, indent=2) + "\n")
+    checkpoint.discard(ckpt)
     print(f"[fp-eval] written to {out_path}")
     return 0
 

@@ -434,3 +434,31 @@ def log_coverage(db_path: str, round_num: int, opcode_cov: float, callable_cov: 
              gguf_header_cov, gguf_callable_cov,
              time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
         )
+
+
+def campaign_run_status(db_path: str, run_id: str) -> str | None:
+    """Return 'completed', 'incomplete', or None when the replicate was never started."""
+    with _session(db_path) as (cursor, _):
+        row = cursor.execute(
+            "SELECT completed_at FROM campaign_runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+    if row is None:
+        return None
+    return "completed" if row[0] else "incomplete"
+
+
+def clear_campaign_run(db_path: str, run_id: str) -> int:
+    """Delete one unfinished replicate's rows so it can be run again from the start.
+
+    Only rows whose run_id is this replicate are touched. Returns the number of
+    candidates removed.
+    """
+    with _session(db_path) as (cursor, _):
+        ids = [r[0] for r in cursor.execute(
+            "SELECT candidate_id FROM candidates WHERE run_id = ?", (run_id,)).fetchall()]
+        for table in ("panel_results", "oracle_results", "campaign_fitness"):
+            cursor.executemany(f"DELETE FROM {table} WHERE candidate_id = ?", [(c,) for c in ids])
+        cursor.execute("DELETE FROM candidates WHERE run_id = ?", (run_id,))
+        cursor.execute("DELETE FROM campaign_coverage WHERE run_id = ?", (run_id,))
+        cursor.execute("DELETE FROM campaign_runs WHERE run_id = ?", (run_id,))
+    return len(ids)

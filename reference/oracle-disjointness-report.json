@@ -1,42 +1,11 @@
 {
   "task": "oracle-corpus-disjointness",
-  "generated_at": "2026-09-05T07:06:11Z",
-  "calibration_report": "/home/d4sun/Projects/regenbench/real_benign_corpus/oracle-calibrated/current/calibration-report.json",
-  "fp_corpus_n": 304,
-  "fp_corpus_pt_n": 179,
-  "fp_corpus_gguf_n": 125,
-  "overlap_evidence_count": 5,
-  "overlap_evidence": [
-    {
-      "kind": "calibration-train-in-fp-corpus",
-      "format": null,
-      "repo": "jinaai_jina-embedding-t-en-v1",
-      "note": "model scored by the FP study was part of the <_io.TextIOWrapper name='real_benign_corpus/oracle-split.json' mode='r' encoding='UTF-8'> calibration pool (recorded train list)"
-    },
-    {
-      "kind": "calibration-train-in-fp-corpus",
-      "format": null,
-      "repo": "nreimers_MiniLM-L6-H384-uncased",
-      "note": "model scored by the FP study was part of the <_io.TextIOWrapper name='real_benign_corpus/oracle-split.json' mode='r' encoding='UTF-8'> calibration pool (recorded train list)"
-    },
-    {
-      "kind": "calibration-train-in-fp-corpus",
-      "format": null,
-      "repo": "sentence-transformers_msmarco-MiniLM-L12-v3",
-      "note": "model scored by the FP study was part of the <_io.TextIOWrapper name='real_benign_corpus/oracle-split.json' mode='r' encoding='UTF-8'> calibration pool (recorded train list)"
-    },
-    {
-      "kind": "calibration-train-in-fp-corpus",
-      "format": null,
-      "repo": "sentence-transformers_paraphrase-MiniLM-L3-v2",
-      "note": "model scored by the FP study was part of the <_io.TextIOWrapper name='real_benign_corpus/oracle-split.json' mode='r' encoding='UTF-8'> calibration pool (recorded train list)"
-    },
-    {
-      "kind": "calibration-holdout-in-fp-corpus",
-      "format": null,
-      "repo": "TaylorAI_bge-micro",
-      "note": "model scored by the FP study was part of the <_io.TextIOWrapper name='real_benign_corpus/oracle-split.json' mode='r' encoding='UTF-8'> calibration pool (recorded holdout list)"
-    }
-  ],
-  "verdict": "OVERLAP"
+  "generated_at": "2026-12-17T10:16:50Z",
+  "calibration_report": "real_benign_corpus/oracle-calibrated/train-split/calibration-report.json",
+  "fp_corpus_n": 296,
+  "fp_corpus_pt_n": 162,
+  "fp_corpus_gguf_n": 134,
+  "overlap_evidence_count": 0,
+  "overlap_evidence": [],
+  "verdict": "DISJOINT"
 }
