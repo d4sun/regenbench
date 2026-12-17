@@ -1,0 +1,11 @@
+# Streamlit cache
+*.pyc
+__pycache__/
+.streamlit/
+
+# Logs
+*.log
+
+# Dependencies
+venv/
+.venv/

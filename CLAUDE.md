@@ -146,3 +146,15 @@ for d in base picklescan modelscan fickling modeltracer dynahug gguf; do contain
 3. `python scripts/run_pilot_campaign.py --quick --attack-families gadget,overwritten,external,indirect_chain,pypi_injected` for a small end-to-end check.
 4. Follow `docs/QUICKSTART.md` for the full pipeline (crawl 304 → oracle → campaigns → eval → shelf-life).
 5. Full ablation only when the quick run behaves: `bash run_fitness_ablation_experiment.sh`, then triage with `scripts/analyze_fitness_ablation.py --db data/regenbench_campaign.db`.
+
+## Dashboard
+
+The `dashboard/` directory contains a Streamlit-based script runner (`dashboard/app.py`). It replaces the previous Next.js + FastAPI + WebSocket architecture with a single Python file.
+
+```bash
+cd dashboard
+streamlit run app.py          # opens at http://localhost:8501
+# or: ./start.sh
+```
+
+The app provides a form-based UI to configure and run any script from `scripts/`, with live output streaming and artifact discovery. No backend server, no database, no WebSocket infrastructure needed.
