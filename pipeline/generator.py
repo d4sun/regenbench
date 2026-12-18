@@ -41,6 +41,10 @@ def _structurally_sane(pkl_bytes: bytes) -> bool:
         return False
     if sum(1 for op, _ in parsed if op.name == "STOP") != 1:
         return False
+    # Documented constraint 4: the root must parse to a dict (checked statically).
+    from pipeline.root_check import root_is_dict
+    if not root_is_dict(pkl_bytes):
+        return False
     proto_positions = [i for i, (op, _a) in enumerate(parsed) if op.name == "PROTO"]
     if proto_positions and (len(proto_positions) > 1 or proto_positions[0] != 0):
         return False
@@ -524,7 +528,10 @@ class CandidateGenerator:
             if _structurally_sane(malicious_pkl):
                 break
             if attack_family != "gadget":
-                break  # template families are deterministic; retry won't help
+                # Template families are deterministic, so a retry cannot help.
+                # Reject the candidate rather than emit a stream that cannot
+                # load; the caller resamples.
+                raise ValueError("template candidate failed structural self-check")
             malicious_pkl = self.mutate_pickle_bytes(
                 pkl_bytes=base_pkl,
                 payload_code=payload_code,
