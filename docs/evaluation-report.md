@@ -30,13 +30,26 @@ ShadowPickle's published evasion rate is **63%** (cited explicitly for reference
 | **Real ShadowPickle** (published evasion rate) | **63%** | ShadowPickle paper; cited explicitly, not measured by ReGenBench |
 | **ShadowPickle fixed-artifact reproduction** (3 published attacks, same panel) | 33.3% (1/3 executed of 3 artifacts) | deterministic fixed artifacts under `reference/shadowpickle_fixed/` |
 
+### Bypass Diversity (lead RQ1 metric)
+
+Confirmed pickle bypasses span **2 distinct families** (target >= 3), **2 distinct evading callables** (target >= 5) and **2 distinct (family, callable, transport) signatures** across 91 confirmed bypasses. For comparison, the 344 valid generated candidates span 5 generation families.
+
+Bypass family Shannon entropy: **0.18 nats** (uniform over 2 families = 0.69 nats); generation family entropy: **1.57 nats** (uniform over 5 families = 1.61 nats).
+
+| Confirmed-bypass family | Bypasses | Share |
+|---|---:|---:|
+| `shadowpickle_pypi_injected` | 87 | 95.6% |
+| `inject_payload_into_torch` | 4 | 4.4% |
+
+Per-scanner evasion rates are the secondary metric; a single-family rate is not evidence of search breadth on its own.
+
 ### Measured Evasion Rates (ReGenBench Fuzzing Campaign)
 
 | Scanner | Valid Candidates Admitted | Evaded | Evasion Rate | 95% Bootstrap CI |
 |---|---:|---:|---:|---|
 | PickleScan | 344 | 91 | 26.5% | [21.8%, 31.1%] |
 | Fickling | N/A (not routed to torch `.pt`; raw-pickle format gap) | — | — | — |
-| ModelScan | 344 | 170 | 49.4% | [43.9%, 54.7%] |
+| ModelScan | 344 | 170 | 49.4% | [44.2%, 54.7%] |
 
 #### Feedback-off ablation per-scanner (RQ2 control, NOT ShadowPickle)
 | Scanner | Admitted | Evasions | Evasion Rate |
@@ -149,7 +162,7 @@ Per-run growth:
   - unguided-pt-r7: opcode 48.3% -> 48.3%, callable 21.2% -> 30.3%, GGUF header 0.0% -> 0.0%, GGUF callable 0.0% -> 0.0% (rounds 1-2)
   - unguided-pt-r8: opcode 50.0% -> 51.7%, callable 27.3% -> 36.4%, GGUF header 0.0% -> 0.0%, GGUF callable 0.0% -> 0.0% (rounds 1-2)
   - unguided-pt-r9: opcode 48.3% -> 48.3%, callable 24.2% -> 27.3%, GGUF header 0.0% -> 0.0%, GGUF callable 0.0% -> 0.0% (rounds 1-2)
-Family entropy (uniform 5 families = 1.61 nats): guided ~1.2, unguided ~1.5 (see fuzzing reports).
+Generation family entropy: 1.57 nats across 5 families (uniform over 5 families = 1.61 nats); bypass-family entropy: 0.18 nats (see RQ1).
 
 ## H3: Shelf-Life / Version-Delta Rescans
 
@@ -178,4 +191,4 @@ or splice transport added in these versions), not adaptive patch evasion.
 | **H2** (Dual-oracle adds precision) | **Supported** | 20 non-executing panel evasion(s) rejected; 91 execution-confirmed bypass(es) |
 | **H3** (Shelf-life retention) | **Supported** | 99.5% retention across 4 scanner versions |
 
-Report generated from `data/regenbench_campaign.db` at 2026-12-18T10:43:15.927891Z
+Report generated from `data/regenbench_campaign.db` at 2026-12-18T10:46:48.842912Z
