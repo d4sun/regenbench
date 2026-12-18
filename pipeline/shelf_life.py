@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pipeline.comparator import confirmed_bypass_sql
+
 
 DEFAULT_DB_PATH = "data/regenbench_campaign.db"
 
@@ -306,8 +308,11 @@ def register_bypasses_from_campaign_db(campaign_db: str,
                                        shelf_db_path: str | None = None) -> int:
     """Bulk-register confirmed bypasses from a campaign DB into the shelf DB.
 
-    A confirmed bypass is a valid candidate (f.is_valid=1) whose panel verdict
-    is all-benign (no malicious/error panel row). The campaign driver calls
+    A confirmed bypass follows the canonical predicate in
+    ``pipeline.comparator``: a valid candidate (f.is_valid=1) whose static
+    panel verdicts are all benign (at least one benign row, no
+    malicious/error row); DynaHug's oracle_results verdict is not consulted.
+    The campaign driver calls
     register_confirmed_bypass per candidate during a run, but bulk
     registration is needed when rescans run against a campaign DB whose
     shelf records were not all persisted (e.g. earlier registration errors or
@@ -320,12 +325,12 @@ def register_bypasses_from_campaign_db(campaign_db: str,
         raise FileNotFoundError(f"campaign DB not found: {campaign_db}")
     conn = sqlite3.connect(campaign_db)
     conn.row_factory = sqlite3.Row
-    rows = conn.execute("""
+    rows = conn.execute(f"""
         SELECT c.candidate_id, c.filepath, c.run_id, c.mutation_template,
                c.mutation_strategy, c.callables_used, c.oracle_verdict
         FROM candidates c
         JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
-        WHERE f.is_valid = 1 AND c.panel_verdict = 'all_benign'
+        WHERE {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}
     """).fetchall()
     conn.close()
 

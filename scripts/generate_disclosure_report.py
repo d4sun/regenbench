@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pipeline.db import _connect
+from pipeline.comparator import confirmed_bypass_sql
 
 
 # Scanner maintainer contacts (publicly available)
@@ -55,13 +56,13 @@ def fetch_bypasses(db_path: str, since_days: int | None = None) -> list[dict]:
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
-    query = """
+    query = f"""
         SELECT c.candidate_id, c.run_id, c.mutation_template, c.callables_used,
                c.mutation_strategy, c.created_at, c.oracle_verdict, c.panel_verdict,
                f.fitness_score, f.is_valid
         FROM candidates c
         JOIN campaign_fitness f ON c.candidate_id = f.candidate_id
-        WHERE f.is_valid = 1 AND c.oracle_verdict != 'error'
+        WHERE {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}
     """
     if since_days:
         query += " AND c.created_at >= datetime('now', ?)"

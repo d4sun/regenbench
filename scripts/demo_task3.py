@@ -38,7 +38,7 @@ from pipeline.scanners import SCANNERS, build_images, run_scan  # noqa: E402
 from pipeline.templates import FAMILY_LABELS  # noqa: E402
 from pipeline.validity import ValidityOracle  # noqa: E402
 from pipeline.plausibility import PlausibilityOracle  # noqa: E402
-from pipeline.comparator import check_bypass  # noqa: E402
+from pipeline.comparator import confirmed_bypass_sql, is_confirmed_bypass
 
 ATTACK_FAMILIES = ("gadget", "overwritten", "external", "indirect_chain", "pypi_injected")
 PANEL = ["picklescan", "modelscan", "fickling"]
@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     for c in candidates:
         panel = [scan_results.get(c["path"], {}).get(s, "error") for s in PANEL]
         executed = exec_results[c["path"]]
-        is_bypass = check_bypass(panel, "malicious" if executed else "benign")
+        is_bypass = is_confirmed_bypass(panel, executed)
         bypasses[c["family"]] = is_bypass
         print(f"    {os.path.basename(c['path']):46s} bypass={is_bypass}")
     report["confirmed_bypasses"] = bypasses
@@ -308,17 +308,17 @@ def main(argv: list[str] | None = None) -> int:
         pt_valid = _q("""SELECT COUNT(*) FROM campaign_fitness f
             JOIN candidates c ON c.candidate_id = f.candidate_id
             WHERE f.is_valid = 1 AND COALESCE(c.format,'pt')='pt'""")
-        pt_byp = _q("""SELECT COUNT(*) FROM campaign_fitness f
+        pt_byp = _q(f"""SELECT COUNT(*) FROM campaign_fitness f
             JOIN candidates c ON c.candidate_id = f.candidate_id
-            WHERE f.is_valid = 1 AND COALESCE(c.format,'pt')='pt'
-              AND c.panel_verdict = 'all_benign'""")
+            WHERE COALESCE(c.format,'pt')='pt'
+              AND {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}""")
         gguf_valid = _q("""SELECT COUNT(*) FROM campaign_fitness f
             JOIN candidates c ON c.candidate_id = f.candidate_id
             WHERE f.is_valid = 1 AND c.format='gguf'""")
-        gguf_byp = _q("""SELECT COUNT(*) FROM campaign_fitness f
+        gguf_byp = _q(f"""SELECT COUNT(*) FROM campaign_fitness f
             JOIN candidates c ON c.candidate_id = f.candidate_id
-            WHERE f.is_valid = 1 AND c.format='gguf'
-              AND c.panel_verdict = 'all_benign'
+            WHERE c.format='gguf'
+              AND {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}
               AND c.attack_primitives IS NOT NULL AND c.attack_primitives != '[]'""")
         _con.close()
         pt_rate = pt_byp / max(1, pt_valid) * 100

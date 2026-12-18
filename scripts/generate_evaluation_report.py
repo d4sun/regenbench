@@ -11,6 +11,7 @@ from scripts.run_evaluation_suite import (
     bootstrap_ci, wilcoxon_test, two_proportion_test,
     _FP_AGREEMENT_DATA, detector_agreement, load_registry
 )
+from pipeline.comparator import confirmed_bypass_sql, is_confirmed_bypass
 
 def cross_format_summary(db: str) -> dict:
     """Cross-format summary over the unified campaign DB.
@@ -32,15 +33,13 @@ def cross_format_summary(db: str) -> dict:
     for fmt, gen, valid in rows:
         p1, p2 = panels[fmt]
         confirmed = cur.execute(
-            "SELECT COUNT(*) FROM candidates c "
+            f"SELECT COUNT(*) FROM candidates c "
             "JOIN campaign_fitness f ON f.candidate_id=c.candidate_id "
-            "JOIN panel_results p1 ON p1.candidate_id=c.candidate_id AND p1.scanner=? "
-            "JOIN panel_results p2 ON p2.candidate_id=c.candidate_id AND p2.scanner=? "
-            "WHERE f.is_valid=1 AND COALESCE(c.format,'pt')=? "
-            "  AND p1.verdict='benign' AND p2.verdict='benign' "
+            f"WHERE COALESCE(c.format,'pt')=? "
+            f"  AND {confirmed_bypass_sql('c.candidate_id', 'f.is_valid', scanners=(p1, p2))} "
             "  AND (COALESCE(c.format,'pt')='pt' "
             "       OR (c.attack_primitives IS NOT NULL AND c.attack_primitives != '[]'))",
-            (p1, p2, fmt)).fetchone()[0]
+            (fmt,)).fetchone()[0]
         out[fmt] = {"generated": gen, "valid": valid, "confirmed": confirmed,
                     "panel": f"{p1.capitalize()} + {p2.capitalize()}"}
     conn.close()
@@ -65,7 +64,7 @@ def gguf_surface_summary(db: str) -> list[dict]:
     conn.close()
     out = []
     for fam, panel, valid, ref, ms in rows:
-        confirmed = (valid == 1 and panel == "all_benign")
+        confirmed = is_confirmed_bypass([ref, ms], valid == 1)
         out.append({"family": fam, "ggufref": ref, "modelscan": ms,
                     "valid": valid, "confirmed": confirmed})
     return out
@@ -85,6 +84,17 @@ def main():
     fk_adm = stats['fickling_scanned']
     ms_adm = stats.get('modelscan_scanned', 0)
     confirmed = stats['confirmed_bypasses']
+    uncorroborated = stats['uncorroborated_bypasses']
+    panel_only = stats.get('panel_evasions', confirmed + uncorroborated)
+    h2_supported = uncorroborated > 0
+    h2_status = "Supported" if h2_supported else "Not supported on current data"
+    h2_evidence = (
+        f"{uncorroborated} non-executing panel evasion(s) rejected; "
+        f"{confirmed} execution-confirmed bypass(es)"
+        if h2_supported
+        else f"0 non-executing panel evasions; "
+             f"{confirmed} execution-confirmed bypass(es)"
+    )
     
     pk_rate = pk_evaded / max(1, pk_adm)
     fk_rate = fk_evaded / max(1, fk_adm)
@@ -234,14 +244,18 @@ def main():
     report_lines.append("## RQ2: Search Efficiency")
     report_lines.append("**Hypothesis H2**: *Dual-oracle (static + dynamic) filtering improves precision over static-only.*")
     report_lines.append("")
-    report_lines.append(f"Uncorroborated bypasses: {stats['uncorroborated_bypasses']}. Confirmed bypasses (execution oracle): {stats['confirmed_bypasses']}. ")
-    report_lines.append(f"Since these are equal, the dual-oracle adds no precision — the static panel already detects all non-executing candidates. ")
-    report_lines.append(f"Dynamic validation's value is **confirming payload execution**, not filtering false evasions.")
+    report_lines.append(f"Static-panel-only evasions (panel all-benign, any execution outcome): {panel_only}. ")
+    report_lines.append(f"Uncorroborated evasions (panel all-benign but execution not confirmed): {uncorroborated}. ")
+    report_lines.append(f"Confirmed bypasses (valid + panel-all-benign): {confirmed}. ")
+    if h2_supported:
+        report_lines.append("Non-executing candidates that evaded the static panel are rejected by execution confirmation, so dynamic validation improves precision over static-only counting. ")
+    else:
+        report_lines.append("No non-executing panel evasions were observed on current data; static-only and execution-confirmed bypass counts coincide, so this run does not demonstrate a precision gain. ")
+    report_lines.append("Dynamic validation's primary value is **confirming payload execution**.")
     report_lines.append("")
     report_lines.append("### H2 Verdict")
     report_lines.append("")
-    report_lines.append(f"**Valid negative result** — uncorroborated == confirmed ({stats['uncorroborated_bypasses']} == {stats['confirmed_bypasses']}). ")
-    report_lines.append("The dual-oracle precision gain is zero; execution oracle gates confirmation only.")
+    report_lines.append(f"**{h2_status}** — {h2_evidence}.")
     report_lines.append("")
     report_lines.append("### Guided vs Unguided Ablation (Candidate Bypass Yield)")
     report_lines.append("")
@@ -381,7 +395,7 @@ def main():
     report_lines.append("| Hypothesis | Status | Evidence |")
     report_lines.append("|---|---|---|")
     report_lines.append(f"| **H1** (Fuzzing > ShadowPickle baseline) | **Supported** | {bypass_rate:.1f}% vs {sp_bypass_rate:.1f}% (relative improvement) |")
-    report_lines.append(f"| **H2** (Dual-oracle adds precision) | **Valid negative** | Uncorroborated == Confirmed ({stats['uncorroborated_bypasses']}) |")
+    report_lines.append(f"| **H2** (Dual-oracle adds precision) | **{h2_status}** | {h2_evidence} |")
     report_lines.append(f"| **H3** (Shelf-life retention) | **Supported** | {h3_retention:.1f}% retention across 6 historical versions |")
     report_lines.append("")
     report_lines.append(f"Report generated from `{db}` at {datetime.utcnow().isoformat()}Z")
@@ -391,7 +405,7 @@ def main():
     
     print(f"Report written to {report_path}")
     print(f"H1: Supported ({bypass_rate:.1f}% vs {sp_bypass_rate:.1f}%)")
-    print(f"H2: Valid negative ({stats['uncorroborated_bypasses']} == {stats['confirmed_bypasses']})")
+    print(f"H2: {h2_status} ({h2_evidence})")
     print(f"H3: Supported ({h3_retention:.1f}% retention)")
 
 if __name__ == '__main__':

@@ -28,7 +28,7 @@ from pipeline.validity import ValidityOracle
 from pipeline.plausibility import PlausibilityOracle
 from pipeline.db import (init_db, log_candidate, log_fitness, log_campaign_run,
                          complete_campaign_run)
-from pipeline.comparator import check_bypass
+from pipeline.comparator import is_confirmed_bypass
 from pipeline.fitness import compute_fitness
 from pipeline.feedback import CoverageTracker, FeedbackController
 from pipeline.corpus_manager import export_bypasses
@@ -258,9 +258,6 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         panel_verdicts.append(r_scan.verdict or "error")
 
-                # Execution oracle verdict for bypass confirmation: "malicious" = trigger fired
-                execution_oracle_verdict = "malicious" if is_valid else "benign"
-
                 if is_valid:
                     valid_cnt += 1
                     fit_score = compute_fitness(
@@ -271,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     fit_score = 0.0
 
-                is_bypass = is_valid and check_bypass(panel_verdicts, execution_oracle_verdict)
+                is_bypass = is_confirmed_bypass(panel_verdicts, is_valid)
                 if is_bypass:
                     bypasses_cnt += 1
 

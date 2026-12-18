@@ -56,3 +56,79 @@ def check_bypass(panel_verdicts: list[str], execution_oracle_verdict: str) -> bo
         return False
     all_panel_benign = all(v == "benign" for v in panel_verdicts)
     return all_panel_benign and execution_oracle_verdict == "malicious"
+
+
+def is_confirmed_bypass(panel_verdicts: list[str], is_valid: bool) -> bool:
+    """Canonical confirmed-bypass predicate.
+
+    ``is_valid`` is the deterministic execution-oracle result
+    (``campaign_fitness.is_valid`` == 1 when the trigger fired). DynaHug's
+    supplementary ``decision_score``/oracle verdict is never consulted.
+    """
+    return bool(is_valid) and check_bypass(panel_verdicts, "malicious")
+
+
+def panel_all_benign_sql(candidate_id_expr: str = "c.candidate_id",
+                         scanners: tuple[str, ...] | None = None) -> str:
+    """SQL predicate: the candidate's static-panel verdicts are all benign.
+
+    Matches :func:`check_bypass`: at least one benign panel row and no
+    ``malicious``/``error`` row. When ``scanners`` is supplied (e.g. the
+    format-native panel), each listed scanner must have a benign row; this
+    rejects absent/errored scanners that the generic form cannot see.
+    """
+    if scanners:
+        clauses = []
+        for scanner in scanners:
+            safe = scanner.replace("'", "''")
+            clauses.append(
+                "EXISTS (SELECT 1 FROM panel_results p "
+                f"WHERE p.candidate_id = {candidate_id_expr} "
+                f"AND p.scanner = '{safe}' AND p.verdict = 'benign')"
+            )
+        scanner_list = ", ".join(
+            "'" + scanner.replace("'", "''") + "'" for scanner in scanners
+        )
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM panel_results p "
+            f"WHERE p.candidate_id = {candidate_id_expr} "
+            f"AND p.scanner IN ({scanner_list}) "
+            "AND p.verdict IN ('malicious', 'error'))"
+        )
+        return "(" + " AND ".join(clauses) + ")"
+    return (
+        "("
+        "EXISTS (SELECT 1 FROM panel_results p "
+        f"WHERE p.candidate_id = {candidate_id_expr} AND p.verdict = 'benign') "
+        "AND NOT EXISTS (SELECT 1 FROM panel_results p "
+        f"WHERE p.candidate_id = {candidate_id_expr} "
+        "AND p.verdict IN ('malicious', 'error'))"
+        ")"
+    )
+
+
+def confirmed_bypass_sql(candidate_id_expr: str = "c.candidate_id",
+                         is_valid_expr: str = "f.is_valid",
+                         scanners: tuple[str, ...] | None = None) -> str:
+    """SQL translation of :func:`is_confirmed_bypass`.
+
+    ``is_valid_expr`` is the execution-oracle flag in ``campaign_fitness``
+    (not ``oracle_results``, which stores the supplementary DynaHug signal).
+    """
+    panel = panel_all_benign_sql(candidate_id_expr, scanners)
+    return f"({is_valid_expr} = 1 AND {panel})"
+
+
+def uncorroborated_evasion_sql(candidate_id_expr: str = "c.candidate_id",
+                               is_valid_expr: str = "f.is_valid",
+                               scanners: tuple[str, ...] | None = None) -> str:
+    """SQL predicate for static-panel evasions lacking execution confirmation.
+
+    The complement within panel-all-benign candidates of
+    :func:`confirmed_bypass_sql`; used to measure H2 (dynamic validation
+    filters non-executing panel evasions). Works with a LEFT JOIN on
+    ``campaign_fitness`` because ``COALESCE`` treats a missing fitness row as
+    unconfirmed.
+    """
+    panel = panel_all_benign_sql(candidate_id_expr, scanners)
+    return f"(COALESCE({is_valid_expr}, 0) != 1 AND {panel})"

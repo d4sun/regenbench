@@ -29,6 +29,11 @@ from pipeline.plausibility import PlausibilityOracle
 from pipeline.fitness import compute_fitness
 from pipeline.feedback import FeedbackController
 from pipeline.registry import load_registry
+from pipeline.comparator import (
+    confirmed_bypass_sql,
+    panel_all_benign_sql,
+    uncorroborated_evasion_sql,
+)
 
 
 def compute_defense_metrics(repair_rows: list[dict], monitor_rows: list[dict] | None = None) -> dict:
@@ -70,20 +75,11 @@ def collect_monitor_metrics(db_path: str, benign_corpus_dir: str) -> dict:
 
     db = sqlite3.connect(db_path)
     bypass_rows = db.execute(
-        """
+        f"""
         SELECT c.candidate_id, c.filepath
         FROM candidates c
         JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
-        WHERE f.is_valid = 1
-          AND EXISTS (
-              SELECT 1 FROM panel_results p
-              WHERE p.candidate_id = c.candidate_id AND p.verdict = 'benign'
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM panel_results p
-              WHERE p.candidate_id = c.candidate_id
-                AND p.verdict IN ('malicious', 'error')
-          )
+        WHERE {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}
         """
     ).fetchall()
 
@@ -453,8 +449,10 @@ def query_bypass_queries(db_path: str) -> dict[str, dict[str, float | int | list
             run_id = run["run_id"]
             total = run["total_candidates"] or 0
             rows = cursor.execute(
-                """
-                SELECT c.candidate_id, c.created_at, c.round_num
+                f"""
+                SELECT c.candidate_id, c.created_at, c.round_num,
+                       CASE WHEN {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}
+                            THEN 1 ELSE 0 END AS is_bypass
                 FROM candidates c
                 JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
                 WHERE c.run_id = ?
@@ -468,20 +466,9 @@ def query_bypass_queries(db_path: str) -> dict[str, dict[str, float | int | list
             q = 0
             for row in rows:
                 q += 1
-                panel = cursor.execute(
-                    """
-                    SELECT
-                        COUNT(*) FILTER (WHERE verdict = 'benign') AS benign_n,
-                        COUNT(*) FILTER (WHERE verdict = 'malicious') AS malicious_n,
-                        COUNT(*) FILTER (WHERE verdict = 'error') AS error_n
-                    FROM panel_results
-                    WHERE candidate_id = ?
-                    """,
-                    (row["candidate_id"],),
-                ).fetchone()
-                # Confirmed bypass: execution oracle confirmed (f.is_valid = 1)
-                # AND whole panel benign (>=1 benign row, no malicious, no error).
-                if panel and panel["benign_n"] > 0 and panel["malicious_n"] == 0 and panel["error_n"] == 0:
+                # Confirmed bypass (canonical predicate): execution oracle
+                # confirmed (f.is_valid = 1) AND whole panel benign.
+                if row["is_bypass"]:
                     first = q
                     break
 
@@ -669,6 +656,7 @@ def query_campaign_stats(db_path: str) -> dict:
         "fickling_evaded": 0,
         "modelscan_evaded": 0,
         "dynahug_detected": 0,
+        "panel_evasions": 0,
         "confirmed_bypasses": 0,
         "uncorroborated_bypasses": 0,
         "has_data": False,
@@ -724,46 +712,40 @@ def query_campaign_stats(db_path: str) -> dict:
                  AND f.is_valid = 1 AND COALESCE(c.format,'pt')='pt'"""
         ).fetchone()[0] or 0
 
-        # Confirmed bypass (strict, matches pipeline.comparator.check_bypass):
-        # Execution oracle (validity) confirms execution (f.is_valid = 1)
-        # AND panel all benign (at least one benign row, no malicious/error)
+        # Canonical confirmed bypass (matches pipeline.comparator.check_bypass
+        # and is_confirmed_bypass): execution oracle confirmed the payload
+        # (f.is_valid = 1) AND every static-panel verdict is benign.
         confirmed = cursor.execute(
-            """
+            f"""
             SELECT COUNT(*)
-            FROM campaign_fitness f
-            JOIN candidates c ON c.candidate_id = f.candidate_id
-              AND COALESCE(c.format,'pt')='pt'
-            WHERE f.is_valid = 1
-              AND EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id AND p.verdict = 'benign'
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id
-                    AND p.verdict IN ('malicious', 'error')
-              )
+            FROM candidates c
+            JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+            WHERE COALESCE(c.format,'pt')='pt'
+              AND {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}
             """
         ).fetchone()[0] or 0
 
-        # Uncorroborated bypasses (H2): valid candidates that evaded the whole
-        # panel *without* requiring the oracle to corroborate execution.
-        uncorroborated = cursor.execute(
+        # Static-panel-only evasions (all candidates, regardless of execution).
+        panel_evasions = cursor.execute(
+            f"""
+            SELECT COUNT(DISTINCT c.candidate_id)
+            FROM candidates c
+            WHERE COALESCE(c.format,'pt')='pt'
+              AND {panel_all_benign_sql("c.candidate_id")}
             """
-            SELECT COUNT(DISTINCT f.candidate_id)
-            FROM campaign_fitness f
-            JOIN candidates c ON c.candidate_id = f.candidate_id
-              AND COALESCE(c.format,'pt')='pt'
-            WHERE f.is_valid = 1
-              AND EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id AND p.verdict = 'benign'
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id
-                    AND p.verdict IN ('malicious', 'error')
-              )
+        ).fetchone()[0] or 0
+
+        # Uncorroborated evasions (H2): panel all-benign but the execution
+        # oracle did NOT confirm payload execution (is_valid != 1 or no
+        # fitness row). This is the complement of confirmed within panel
+        # evasions -- not a second copy of the confirmed query.
+        uncorroborated = cursor.execute(
+            f"""
+            SELECT COUNT(DISTINCT c.candidate_id)
+            FROM candidates c
+            LEFT JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+            WHERE COALESCE(c.format,'pt')='pt'
+              AND {uncorroborated_evasion_sql("c.candidate_id", "f.is_valid")}
             """
         ).fetchone()[0] or 0
 
@@ -777,6 +759,7 @@ def query_campaign_stats(db_path: str) -> dict:
             "fickling_evaded": fk_evaded,
             "modelscan_evaded": ms_evaded,
             "dynahug_detected": dh_detected,
+            "panel_evasions": panel_evasions,
             "confirmed_bypasses": confirmed,
             "uncorroborated_bypasses": uncorroborated,
             "has_data": total > 0,
@@ -845,28 +828,16 @@ def query_genuine_panel_evasion(db_path: str) -> dict:
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     try:
-        # Genuine panel: candidates where BOTH picklescan AND modelscan are benign (and no error/malicious)
+        # Genuine panel: canonical confirmed bypass on the format-native panel
+        # (PickleScan + ModelScan benign, execution oracle confirmed).
         genuine_evaded = cursor.execute(
-            """
-            SELECT COUNT(DISTINCT f.candidate_id)
+            f"""
+            SELECT COUNT(DISTINCT c.candidate_id)
             FROM campaign_fitness f
             JOIN candidates c ON c.candidate_id = f.candidate_id
               AND COALESCE(c.format,'pt')='pt'
-            WHERE f.is_valid = 1
-              AND EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id AND p.scanner = 'picklescan' AND p.verdict = 'benign'
-              )
-              AND EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id AND p.scanner = 'modelscan' AND p.verdict = 'benign'
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id
-                    AND p.scanner IN ('picklescan', 'modelscan')
-                    AND p.verdict IN ('malicious', 'error')
-              )
+            WHERE {confirmed_bypass_sql("c.candidate_id", "f.is_valid",
+                                        scanners=("picklescan", "modelscan"))}
             """
         ).fetchone()[0] or 0
         
@@ -889,32 +860,15 @@ def query_genuine_panel_evasion(db_path: str) -> dict:
             """
         ).fetchone()[0] or 0
         
-        # Aggregate panel: candidates where ALL THREE scanners are benign (and no error/malicious)
+        # Aggregate panel: canonical confirmed bypass over all three static scanners
         aggregate_evaded = cursor.execute(
-            """
-            SELECT COUNT(DISTINCT f.candidate_id)
+            f"""
+            SELECT COUNT(DISTINCT c.candidate_id)
             FROM campaign_fitness f
             JOIN candidates c ON c.candidate_id = f.candidate_id
               AND COALESCE(c.format,'pt')='pt'
-            WHERE f.is_valid = 1
-              AND EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id AND p.scanner = 'picklescan' AND p.verdict = 'benign'
-              )
-              AND EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id AND p.scanner = 'modelscan' AND p.verdict = 'benign'
-              )
-              AND EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id AND p.scanner = 'fickling' AND p.verdict = 'benign'
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM panel_results p
-                  WHERE p.candidate_id = f.candidate_id
-                    AND p.scanner IN ('picklescan', 'modelscan', 'fickling')
-                    AND p.verdict IN ('malicious', 'error')
-              )
+            WHERE {confirmed_bypass_sql("c.candidate_id", "f.is_valid",
+                                        scanners=("picklescan", "modelscan", "fickling"))}
             """
         ).fetchone()[0] or 0
         
@@ -965,14 +919,22 @@ def query_run_evasion(db_path: str) -> list[dict]:
     """Per-run (replicate) evasion summary used by the guided-vs-unguided
     ablation table and the RQ2 text.
 
-    Strict definitions, matching `query_bypass_queries`: a candidate evaded the
-    panel when it has a benign panel row and no malicious/error panel row.
+    Uses the canonical confirmed-bypass predicate
+    (``pipeline.comparator.confirmed_bypass_sql``):
+      - ``confirmed``: valid (execution-confirmed) AND panel all-benign.
+      - ``evaded``: static-panel-only evasions, all candidates regardless of
+        execution confirmation.
+      - ``uncorroborated``: panel all-benign but execution not confirmed
+        (``evaded - confirmed`` for a consistent partition).
     """
     runs = []
     if not os.path.exists(db_path):
         return runs
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    panel_cond = panel_all_benign_sql("c.candidate_id")
+    confirmed_cond = confirmed_bypass_sql("c.candidate_id", "f.is_valid")
+    uncorroborated_cond = uncorroborated_evasion_sql("c.candidate_id", "f.is_valid")
     try:
         for run in conn.execute(
             "SELECT run_id, campaign_type, replicate_num, total_candidates "
@@ -986,32 +948,28 @@ def query_run_evasion(db_path: str) -> list[dict]:
                 (run["run_id"],),
             ).fetchone()[0] or 0
             evaded = conn.execute(
-                """
-                SELECT COUNT(DISTINCT f.candidate_id)
-                FROM campaign_fitness f
-                JOIN candidates c ON c.candidate_id = f.candidate_id
-                WHERE c.run_id = ? AND f.is_valid = 1
-                  AND EXISTS (SELECT 1 FROM panel_results p
-                              WHERE p.candidate_id = f.candidate_id
-                                AND p.verdict = 'benign')
-                  AND NOT EXISTS (SELECT 1 FROM panel_results p
-                                  WHERE p.candidate_id = f.candidate_id
-                                    AND p.verdict IN ('malicious', 'error'))
+                f"""
+                SELECT COUNT(DISTINCT c.candidate_id)
+                FROM candidates c
+                WHERE c.run_id = ? AND {panel_cond}
                 """,
                 (run["run_id"],),
             ).fetchone()[0] or 0
             confirmed = conn.execute(
-                """
-                SELECT COUNT(*)
-                FROM campaign_fitness f
-                JOIN candidates c ON c.candidate_id = f.candidate_id
-                WHERE c.run_id = ? AND f.is_valid = 1
-                  AND EXISTS (SELECT 1 FROM panel_results p
-                              WHERE p.candidate_id = f.candidate_id
-                                AND p.verdict = 'benign')
-                  AND NOT EXISTS (SELECT 1 FROM panel_results p
-                                  WHERE p.candidate_id = f.candidate_id
-                                    AND p.verdict IN ('malicious', 'error'))
+                f"""
+                SELECT COUNT(DISTINCT c.candidate_id)
+                FROM candidates c
+                JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+                WHERE c.run_id = ? AND {confirmed_cond}
+                """,
+                (run["run_id"],),
+            ).fetchone()[0] or 0
+            uncorroborated = conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT c.candidate_id)
+                FROM candidates c
+                LEFT JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+                WHERE c.run_id = ? AND {uncorroborated_cond}
                 """,
                 (run["run_id"],),
             ).fetchone()[0] or 0
@@ -1023,6 +981,7 @@ def query_run_evasion(db_path: str) -> list[dict]:
                 "valid_candidates": valid,
                 "evaded": evaded,
                 "confirmed": confirmed,
+                "uncorroborated": uncorroborated,
             })
     except sqlite3.Error as e:
         print(f"[warning] could not read per-run evasion from {db_path}: {e}")
@@ -1057,55 +1016,29 @@ def query_coverage_history(db_path: str) -> list[dict]:
 def query_strategy_effectiveness(db_path: str) -> list[dict]:
     """Analyze mutation strategy effectiveness from campaign DB.
 
-    Returns per-strategy breakdown: generated, valid, panel_evasion, confirmed_bypass.
+    Returns per-strategy breakdown: generated, valid, panel_evasion (static
+    panel all-benign, any execution outcome), confirmed_bypass (canonical:
+    valid + panel all-benign). DynaHug's oracle_results verdict is not
+    consulted.
     """
     if not os.path.exists(db_path):
         return []
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    panel_cond = panel_all_benign_sql("c.candidate_id")
+    confirmed_cond = confirmed_bypass_sql("c.candidate_id", "f.is_valid")
     try:
-        rows = conn.execute("""
-            SELECT 
-                mutation_strategy,
+        rows = conn.execute(f"""
+            SELECT
+                c.mutation_strategy,
                 COUNT(*) as generated,
-                SUM(CASE WHEN is_valid = 1 THEN 1 ELSE 0 END) as valid,
-                SUM(CASE WHEN is_valid = 1 AND panel_evaded = 1 THEN 1 ELSE 0 END) as panel_evasion,
-                SUM(CASE WHEN is_valid = 1 AND confirmed_bypass = 1 THEN 1 ELSE 0 END) as confirmed_bypass
-            FROM (
-                SELECT 
-                    c.candidate_id,
-                    c.mutation_strategy,
-                    f.is_valid,
-                    CASE 
-                        WHEN EXISTS (
-                            SELECT 1 FROM panel_results p 
-                            WHERE p.candidate_id = c.candidate_id AND p.verdict = 'benign'
-                        )
-                        AND NOT EXISTS (
-                            SELECT 1 FROM panel_results p 
-                            WHERE p.candidate_id = c.candidate_id AND p.verdict IN ('malicious', 'error')
-                        )
-                        THEN 1 ELSE 0 END as panel_evaded,
-                    CASE 
-                        WHEN EXISTS (
-                            SELECT 1 FROM panel_results p 
-                            WHERE p.candidate_id = c.candidate_id AND p.verdict = 'benign'
-                        )
-                        AND NOT EXISTS (
-                            SELECT 1 FROM panel_results p 
-                            WHERE p.candidate_id = c.candidate_id AND p.verdict IN ('malicious', 'error')
-                        )
-                        AND EXISTS (
-                            SELECT 1 FROM oracle_results o 
-                            WHERE o.candidate_id = c.candidate_id 
-                              AND o.verdict = 'malicious' AND o.pre_filtered = 0
-                        )
-                        THEN 1 ELSE 0 END as confirmed_bypass
-                FROM candidates c
-                JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
-                WHERE c.mutation_strategy IS NOT NULL AND c.mutation_strategy != ''
-            )
-            GROUP BY mutation_strategy
+                SUM(CASE WHEN f.is_valid = 1 THEN 1 ELSE 0 END) as valid,
+                SUM(CASE WHEN {panel_cond} THEN 1 ELSE 0 END) as panel_evasion,
+                SUM(CASE WHEN {confirmed_cond} THEN 1 ELSE 0 END) as confirmed_bypass
+            FROM candidates c
+            JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+            WHERE c.mutation_strategy IS NOT NULL AND c.mutation_strategy != ''
+            GROUP BY c.mutation_strategy
             ORDER BY confirmed_bypass DESC, generated DESC
         """).fetchall()
         return [dict(r) for r in rows]
@@ -1204,6 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
     dynahug_detected = stats["dynahug_detected"]
     confirmed_bypass_count = stats["confirmed_bypasses"]
     uncorroborated_bypass_count = stats["uncorroborated_bypasses"]
+    panel_evasion_count = stats.get("panel_evasions", 0)
 
     # Evasion rate per scanner (T7.1): the denominator is the number of valid
     # candidates that scanner actually ran on, never the global valid count
@@ -1453,19 +1387,20 @@ def main(argv: list[str] | None = None) -> int:
         "",
         "### Ablation 1: Efficacy of Coverage-Guided Feedback (T7.6)",
         "Per-replicate results from the campaign DB (each row is one run_id):",
-        "| Campaign | Replicate | Valid Candidates | Panel Evasions | Confirmed (Dual-Oracle) | Evasion Yield |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        "| Campaign | Replicate | Valid Candidates | Panel Evasions (all candidates) | Confirmed (valid + panel benign) | Uncorroborated | Confirmed Yield |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
     ])
     if run_evasion:
         for run in run_evasion:
             valid = run["valid_candidates"]
-            yield_pct = (run["evaded"] / max(1, valid) * 100) if valid else 0.0
+            yield_pct = (run["confirmed"] / max(1, valid) * 100) if valid else 0.0
             report_lines.append(
                 f"| **{run['campaign_type']}** | {run['replicate_num']} | {valid} | "
-                f"{run['evaded']} | {run['confirmed']} | {yield_pct:.1f}% |"
+                f"{run['evaded']} | {run['confirmed']} | {run.get('uncorroborated', 0)} | "
+                f"{yield_pct:.1f}% |"
             )
     else:
-        report_lines.append("| — | — | no campaign data in DB | — | — | — |")
+        report_lines.append("| — | — | no campaign data in DB | — | — | — | — |")
     if unguided_fit is not None and unguided_evasion is not None:
         report_lines.append(
             f"- **Unguided ablation harness**: mean fitness {unguided_fit:.3f}, "
@@ -1532,16 +1467,20 @@ def main(argv: list[str] | None = None) -> int:
         "**Hypothesis H2**: *Without dynamic validation, scanner bypass counts are significantly inflated.*",
         "| Metric | Evasion Count | Rate |",
         "| :--- | :---: | :---: |",
-        f"| **Uncorroborated Evasions (Panel-Only)** | {uncorroborated_bypass_count} | {uncorroborated_bypass_count / max(1, valid_candidates) * 100:.1f}% |",
-        f"| **Confirmed Evasions (Dual-Oracle)** | {confirmed_bypass_count} | {confirmed_bypass_count / max(1, valid_candidates) * 100:.1f}% |",
+        f"| **Panel-Only Evasions (all candidates)** | {panel_evasion_count} | {panel_evasion_count / max(1, total_candidates) * 100:.1f}% |",
+        f"| **Uncorroborated Evasions (panel-all-benign, not execution-confirmed)** | {uncorroborated_bypass_count} | {uncorroborated_bypass_count / max(1, total_candidates) * 100:.1f}% |",
+        f"| **Confirmed Bypasses (valid + panel-all-benign)** | {confirmed_bypass_count} | {confirmed_bypass_count / max(1, valid_candidates) * 100:.1f}% |",
         "",
-        "**Verdict on H2**: Not supported on current data. The dual-oracle design adds no precision "
-        "improvement over the static panel alone because the static panel already achieves 100% "
-        "detection on non-executing candidates. Dynamic validation's primary value lies in "
-        "confirming payload execution (trigger polling), not in filtering false evasions. "
-        "This is a valid negative result: the static panel is already well-calibrated for the "
-        "attack families tested, and dynamic validation's primary value lies in confirming "
-        "payload execution rather than filtering false evasions.",
+        (
+            "**Verdict on H2**: Supported on current data — dynamic validation filtered "
+            f"{uncorroborated_bypass_count} non-executing static-panel evasion(s), so "
+            f"static-only counting would be inflated ({panel_evasion_count} vs "
+            f"{confirmed_bypass_count} execution-confirmed)."
+            if uncorroborated_bypass_count > 0
+            else "**Verdict on H2**: Not supported on current data — no non-executing "
+            f"static-panel evasions were observed; panel-only evasions ({panel_evasion_count}) "
+            f"equal execution-confirmed bypasses ({confirmed_bypass_count})."
+        ),
         "",
         "---",
         "",
@@ -1613,20 +1552,11 @@ def main(argv: list[str] | None = None) -> int:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             # Get filepaths of confirmed bypasses
-            bypass_files = cursor.execute("""
+            bypass_files = cursor.execute(f"""
                 SELECT c.filepath, c.mutation_strategy, c.mutation_template
                 FROM candidates c
                 JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
-                WHERE f.is_valid = 1
-                  AND EXISTS (
-                      SELECT 1 FROM panel_results p
-                      WHERE p.candidate_id = c.candidate_id AND p.verdict = 'benign'
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM panel_results p
-                      WHERE p.candidate_id = c.candidate_id
-                        AND p.verdict IN ('malicious', 'error')
-                  )
+                WHERE {confirmed_bypass_sql("c.candidate_id", "f.is_valid")}
             """).fetchall()
             conn.close()
             
