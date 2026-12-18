@@ -102,7 +102,7 @@ class ValidityOracle:
     Supports both PT (pickle/torch) and GGUF formats with a unified interface.
     """
 
-    def __init__(self, container_backend: str | None = None, container_image: str = "localhost/regenbench/base:latest",
+    def __init__(self, container_backend: str | None = None, container_image: str = "regenbench/base:latest",
                  timeout: int = 20):
         if container_backend is None:
             from pipeline.scanners import default_backend
@@ -299,7 +299,7 @@ assert isinstance(obj, dict)
 
         try:
             out, err = run_scan(
-                self.backend, "localhost/regenbench/gguf:latest", host_path,
+                self.backend, "regenbench/gguf:latest", host_path,
                 timeout=self.timeout, gguf_ref=True)
             if err or out is None:
                 print("[validity-debug] gguf oracle error:", (err or "")[:200])

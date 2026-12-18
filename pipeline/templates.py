@@ -258,8 +258,11 @@ GGUF_FAMILIES: tuple[str, ...] = (
     "ssti_obfuscated_3",
 )
 
+# Pickle/torch families (PT format).
+PT_FAMILIES: tuple[str, ...] = ("gadget",) + tuple(FAMILY_TEMPLATES)
+
 # All families known to the campaign (pickle + GGUF).
-FAMILIES: tuple[str, ...] = ("gadget",) + tuple(FAMILY_TEMPLATES) + GGUF_FAMILIES
+FAMILIES: tuple[str, ...] = PT_FAMILIES + GGUF_FAMILIES
 
 # Pickle-family labels (ShadowPickle templates).
 PICKLE_FAMILY_LABELS: dict[str, str] = {
@@ -506,6 +509,7 @@ __all__ = [
     "IndirectChainTemplate",
     "FAMILY_TEMPLATES",
     "FAMILIES",
+    "PT_FAMILIES",
     "GGUF_FAMILIES",
     "FAMILY_LABELS",
     "PICKLE_FAMILY_LABELS",

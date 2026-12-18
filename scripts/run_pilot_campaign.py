@@ -33,7 +33,7 @@ from pipeline.fitness import compute_fitness
 from pipeline.feedback import CoverageTracker, FeedbackController
 from pipeline.corpus_manager import export_bypasses
 from pipeline.registry import load_registry
-from pipeline.templates import FAMILIES, FAMILY_LABELS
+from pipeline.templates import PT_FAMILIES, FAMILY_LABELS
 
 
 def _default_scanners(panel: list[str], oracle: list[str]) -> list[str]:
@@ -51,9 +51,9 @@ def main(argv: list[str] | None = None) -> int:
                          "equivalent to REGENBENCH_VALIDITY_DEBUG=1)")
     ap.add_argument("--resume", default=None, metavar="RUN_ID",
                     help="resume a previously interrupted campaign run_id (skips completed rounds)")
-    ap.add_argument("--attack-families", default=",".join(FAMILIES),
-                    help="comma-separated seed attack families to sample across "
-                         f"(default: {','.join(FAMILIES)})")
+    ap.add_argument("--attack-families", default=",".join(PT_FAMILIES),
+                    help="comma-separated seed PT attack families to sample across "
+                         f"(default: {','.join(PT_FAMILIES)})")
     args = ap.parse_args(argv)
 
     if getattr(args, "validity_debug", False):
@@ -134,9 +134,9 @@ def main(argv: list[str] | None = None) -> int:
     controller = FeedbackController()
 
     families = [f.strip() for f in args.attack_families.split(",") if f.strip()]
-    unknown = set(families) - set(FAMILIES)
+    unknown = set(families) - set(PT_FAMILIES)
     if unknown:
-        print(f"Error: unknown attack families {sorted(unknown)} (valid: {FAMILIES}).")
+        print(f"Error: unknown PT attack families {sorted(unknown)} (valid: {PT_FAMILIES}).")
         return 1
 
     # Load benign PyTorch model base (task-cluster seed representation)

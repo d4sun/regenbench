@@ -49,7 +49,7 @@ from pipeline.comparator import check_bypass, check_bypass_tier
 from pipeline.fitness import compute_fitness, compute_fitness_multi, compute_fitness_oracle_aware, compute_fitness_lexicographic, compute_fitness_continuous, compute_fitness_coverage_guided, FitnessMode
 from pipeline.feedback import CoverageTracker, FeedbackController, NoveltyTracker
 from pipeline.registry import load_registry
-from pipeline.templates import FAMILIES, FAMILY_LABELS, GGUF_FAMILIES, family_format
+from pipeline.templates import FAMILIES, PT_FAMILIES, FAMILY_LABELS, GGUF_FAMILIES, family_format
 from pipeline.shelf_life import register_confirmed_bypass
 from pipeline.plausibility import PlausibilityOracle
 from pipeline.gguf_tools import generate_candidate_gguf
@@ -106,9 +106,9 @@ def parse_args() -> argparse.Namespace:
                     help="enable the static pre-filter before the DynaHug oracle")
     ap.add_argument("--seed", type=int, default=None,
                     help="random seed for reproducibility")
-    ap.add_argument("--attack-families", default=",".join(FAMILIES),
-                    help="comma-separated seed attack families to sample across "
-                         f"(default: {','.join(FAMILIES)})")
+    ap.add_argument("--attack-families", default=",".join(PT_FAMILIES),
+                    help="comma-separated seed PT attack families to sample across "
+                         f"(default: {','.join(PT_FAMILIES)})")
     ap.add_argument("--evasion-mode", choices=["adaptive", "random", "off"],
                     default="off",
                     help="Phase-1 signature-evasion pipeline: 'adaptive' lets "
@@ -315,11 +315,13 @@ def run_campaign(args: argparse.Namespace) -> int:
     pt_families = [f.strip() for f in args.attack_families.split(",") if f.strip()]
     gguf_families = [f.strip() for f in args.gguf_families.split(",") if f.strip()]
     
-    # Validate PT families
-    unknown_pt = set(pt_families) - set(FAMILIES)
+    # Validate PT families. GGUF families belong in --gguf-families; accepting
+    # one here for --format pt previously produced a KeyError mid-campaign
+    # because the PT generator has no template for GGUF families.
+    unknown_pt = set(pt_families) - set(PT_FAMILIES)
     if unknown_pt:
         print(f"[campaign] error: unknown PT attack families {sorted(unknown_pt)} "
-              f"(valid: {FAMILIES})")
+              f"(valid: {PT_FAMILIES})")
         return 1
     
     # Validate GGUF families
@@ -968,8 +970,8 @@ def run_campaign(args: argparse.Namespace) -> int:
                     nov_score = novelty.score(novelty.signature(
                         sig_ops, frozenset(cand_strategies)))
 
-                # P2.3 consensus tier: strace proxy = execution verdict for now
-                # (when StraceOracle is wired, replace strace_verdict with its verdict)
+                # P2.3 consensus tier: `strace_verdict` is a proxy for the
+                # execution verdict (StraceOracle is not wired into the campaign).
                 try:
                     strace_verdict = "malicious" if is_valid else "benign"
                     consensus_tier = check_bypass_tier(panel_verdicts, strace_verdict, dynahug_verdict)
@@ -979,7 +981,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                 log_candidate(
                     db_path, cand_id, filepath, args.mode,
                     round_num=r,
-                    seed_model=base_abs,
+                    seed_model=log_base,
                     mutation_template=FAMILY_LABELS[attack_family],
                     mutation_depth=r,
                     callables_used=(
@@ -1068,7 +1070,7 @@ def run_campaign(args: argparse.Namespace) -> int:
             f"# ReGenBench Fuzzing Report ({args.mode}, replicate {args.replicate})",
             "",
             f"- Mode: **{args.mode}**  ",
-            f"- Base checkpoint: `{base_abs}`  ",
+            f"- Base checkpoint: `{log_base}`  ",
             f"- Attack families: {', '.join(families)}  ",
             f"- Rounds: {args.rounds}, candidates/round: {args.candidates_per_round}",
             f"- Time budget: {args.time_budget_hours}h",
