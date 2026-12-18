@@ -491,7 +491,19 @@ def inject_payload_into_torch(benign_pt_path: str, malicious_pt_path: str, paylo
                             body_len = len(rebuilt) - 11
                             rebuilt = rebuilt[:3] + struct.pack("<Q", body_len) + rebuilt[11:]
                         data = rebuilt
-                z_out.writestr(item.filename, data)
+                # Preserve the source archive's ZipInfo metadata (same
+                # filename, timestamp, permissions, compression) so equivalent
+                # inputs produce byte-identical .pt outputs. Passing only the
+                # filename replaced date_time with "now", making fixed
+                # artifacts and repeated runs non-deterministic.
+                zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                zi.compress_type = item.compress_type
+                zi.comment = item.comment
+                zi.extra = item.extra
+                zi.internal_attr = item.internal_attr
+                zi.external_attr = item.external_attr
+                zi.create_system = item.create_system
+                z_out.writestr(zi, data)
 
 
 def family_format(family: str) -> str:

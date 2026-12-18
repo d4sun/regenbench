@@ -11,7 +11,7 @@ Demonstrated, per artifact:
   3.  Confirm execution with the ExecutionOracle (ValidityOracle trigger poll).
   4.  Run the ModelDefense prototype (safe quarantine / reserialization).
   5.  GGUF attack surface (reuses run_task3_demo helpers).
-  6.  Compare against the ShadowPickle baseline.
+  6.  Compare against the feedback-off ablation and cite ShadowPickle's real 63%.
 
 Writes `docs/demo-report.md` and `demo-artifacts/demo-report.json`.
 
@@ -293,12 +293,18 @@ def main(argv: list[str] | None = None) -> int:
         if r["scanner"] == "ggufref":
             lines.append(f"| {art} | {r['verdict']} | {other} |")
     lines.append("")
-    lines.append("## 6. Baseline comparison")
+    lines.append("## 6. Baseline and control comparison")
     lines.append("")
-    # Live numbers from campaign DB (format-native confirmed-bypass definition,
-    # matching RESULTS.md / docs/evaluation-report.md; GGUF bypasses count attack
-    # candidates only — benign real/synth GGUFs are not bypasses).
+    # Live numbers from the campaign DB plus the separate feedback-off and
+    # fixed-ShadowPickle DBs (three distinct, correctly labelled quantities).
+    # H1 is an automation claim; ShadowPickle's published 63% is cited, never
+    # presented as beaten by ReGenBench.
     try:
+        from scripts.run_evaluation_suite import (
+            PUBLISHED_SHADOWPICKLE_EVASION_PCT,
+            query_baseline_stats,
+            baseline_three_number_lines,
+        )
         import sqlite3 as _sql
         _con = _sql.connect("data/regenbench_campaign.db")
 
@@ -323,13 +329,20 @@ def main(argv: list[str] | None = None) -> int:
         _con.close()
         pt_rate = pt_byp / max(1, pt_valid) * 100
         gguf_rate = gguf_byp / max(1, gguf_valid) * 100
-        baseline_txt = (f"10/40 valid candidates bypassed (25.0%). Fuzzing campaigns: "
-                        f"pt {pt_byp}/{pt_valid} ({pt_rate:.1f}%) + "
-                        f"gguf {gguf_byp}/{gguf_valid} ({gguf_rate:.1f}%).")
-    except Exception:
-        baseline_txt = ("10/40 valid candidates bypassed (25.0%). Fuzzing campaigns: "
-                        "pt 297/874 (34.0%) + gguf 3/28 (10.7%).")
-    lines.append("ShadowPickle baseline (reproduced by `scripts/run_shadowpickle_baseline.py`): " + baseline_txt)
+        feedback_off = query_baseline_stats("data/regenbench_feedback_off.db")
+        fixed_shadowpickle = query_baseline_stats("data/regenbench_shadowpickle_fixed.db")
+        lines.extend(baseline_three_number_lines(
+            pt_byp, pt_valid, feedback_off, fixed_shadowpickle))
+        lines.append("")
+        lines.append(f"ReGenBench fuzzing campaigns: pt {pt_byp}/{pt_valid} "
+                     f"({pt_rate:.1f}%) + gguf {gguf_byp}/{gguf_valid} "
+                     f"({gguf_rate:.1f}%). ShadowPickle's published evasion rate "
+                     f"is {PUBLISHED_SHADOWPICKLE_EVASION_PCT:.0f}% (cited; "
+                     "H1 is automation at comparable cost, not beating it).")
+    except Exception as exc:
+        lines.append("Baseline/control DBs not available for comparison; "
+                     f"ShadowPickle's published evasion rate is 63% "
+                     f"(comparison unavailable: {exc}).")
     lines.append("")
     n_bypass = sum(1 for v in report["confirmed_bypasses"].values() if v)
     lines.append(f"In this demo subset, {n_bypass}/{len(report['confirmed_bypasses'])} generated "

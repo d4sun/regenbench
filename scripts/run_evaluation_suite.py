@@ -5,7 +5,7 @@ Runs evaluation tasks: FP rates, ablation runs, bootstrap CIs, significance test
 and generates docs/evaluation-report.md covering RQ1-RQ4 and H1-H3.
 
 All figures in the report are either measured from the live pipeline, read from
-the campaign SQLite database, or explicitly marked unassessed. No hardcoded
+the campaign SQLite database, or explicitly marked not measured. No hardcoded
 "mock" results are ever presented as empirical data.
 """
 
@@ -642,6 +642,126 @@ def two_proportion_test(evaded_a: int, admitted_a: int,
     return res
 
 
+# Published ShadowPickle evasion rate (paper) and T3/WS1 separate DB paths.
+# The feedback-off ablation is ReGenBench's own generator with feedback off
+# (RQ2 control only) — it is NOT ShadowPickle. The fixed-artifact DB holds the
+# deterministic reproduction of ShadowPickle's three published attacks.
+PUBLISHED_SHADOWPICKLE_EVASION_PCT = 63.0
+DEFAULT_FEEDBACK_OFF_DB = "data/regenbench_feedback_off.db"
+DEFAULT_SHADOWPICKLE_FIXED_DB = "data/regenbench_shadowpickle_fixed.db"
+
+
+def query_baseline_stats(db_path: str) -> dict:
+    """Load a separate baseline/control DB using the canonical bypass rule."""
+    out = {
+        "db": db_path,
+        "present": os.path.exists(db_path),
+        "has_data": False,
+        "total_candidates": 0,
+        "valid_candidates": 0,
+        "confirmed_bypasses": 0,
+        "bypass_rate": 0.0,
+        "scanner_stats": {},
+    }
+    if not out["present"]:
+        return out
+    stats = query_campaign_stats(db_path)
+    if stats.get("has_data"):
+        valid = stats["valid_candidates"]
+        confirmed = stats["confirmed_bypasses"]
+        out.update(
+            has_data=True,
+            total_candidates=stats["total_candidates"],
+            valid_candidates=valid,
+            confirmed_bypasses=confirmed,
+            bypass_rate=confirmed / max(1, valid) * 100,
+            scanner_stats=query_scanner_stats(db_path),
+        )
+    return out
+
+
+def baseline_three_number_lines(
+    regenbench_confirmed: int,
+    regenbench_valid: int,
+    feedback_off: dict,
+    fixed_shadowpickle: dict,
+) -> list[str]:
+    """Render the three distinct, correctly-labelled numbers required by T3.
+
+    ReGenBench fuzzing, the feedback-off ablation (RQ2 control, NOT ShadowPickle),
+    and the real published ShadowPickle evasion rate (63%, cited explicitly) are
+    kept distinct. The fixed-artifact reproduction on the same panel is reported
+    as a fourth, separately-labelled row rather than conflated with the 63%.
+    """
+    rb_rate = regenbench_confirmed / max(1, regenbench_valid) * 100 if regenbench_valid else 0.0
+    lines = [
+        "| Quantity | Measurement | Provenance / meaning |",
+        "| :--- | :---: | :--- |",
+        (f"| **ReGenBench fuzzing** (confirmed-bypass rate) | "
+         f"{rb_rate:.1f}% ({regenbench_confirmed}/{regenbench_valid} valid) | "
+         f"campaign DB; coverage-guided generation |"),
+    ]
+    if feedback_off.get("has_data"):
+        lines.append(
+            f"| **Feedback-off ablation** (RQ2 control) | "
+            f"{feedback_off['bypass_rate']:.1f}% "
+            f"({feedback_off['confirmed_bypasses']}/{feedback_off['valid_candidates']} valid) | "
+            "ReGenBench generator with feedback disabled; NOT ShadowPickle |"
+        )
+    else:
+        lines.append(
+            "| **Feedback-off ablation** (RQ2 control) | not run | "
+            "ReGenBench generator with feedback disabled; NOT ShadowPickle |"
+        )
+    lines.append(
+        f"| **Real ShadowPickle** (published evasion rate) | "
+        f"**{PUBLISHED_SHADOWPICKLE_EVASION_PCT:.0f}%** | "
+        "ShadowPickle paper; cited explicitly, not measured by ReGenBench |"
+    )
+    if fixed_shadowpickle.get("has_data"):
+        lines.append(
+            f"| **ShadowPickle fixed-artifact reproduction** "
+            f"(3 published attacks, same panel) | "
+            f"{fixed_shadowpickle['bypass_rate']:.1f}% "
+            f"({fixed_shadowpickle['confirmed_bypasses']}/"
+            f"{fixed_shadowpickle['valid_candidates']} executed of "
+            f"{fixed_shadowpickle['total_candidates']} artifacts) | "
+            "deterministic fixed artifacts under `reference/shadowpickle_fixed/` |"
+        )
+    else:
+        lines.append(
+            "| **ShadowPickle fixed-artifact reproduction** "
+            "(3 published attacks, same panel) | not run | "
+            "`scripts/build_shadowpickle_fixed.py` + "
+            "`scripts/run_shadowpickle_baseline.py` |"
+        )
+    return lines
+
+
+def baseline_per_scanner_lines(label: str, baseline: dict) -> list[str]:
+    """Per-scanner table for one separate baseline/control DB."""
+    lines = [f"#### {label}"]
+    if not baseline.get("has_data"):
+        lines.append("Not run (no data in baseline DB).")
+        return lines
+    lines.extend([
+        "| Scanner | Admitted | Evasions | Evasion Rate |",
+        "| :--- | :---: | :---: | :---: |",
+    ])
+    stats = baseline.get("scanner_stats") or {}
+    for scanner in ("picklescan", "fickling", "modelscan"):
+        s = stats.get(scanner, {"scanned": 0, "evaded": 0, "rate": 0.0})
+        if scanner == "fickling" and s["scanned"] == 0:
+            lines.append(
+                "| **Fickling** | N/A (raw-pickle format gap on torch `.pt`) | — | — |"
+            )
+            continue
+        lines.append(
+            f"| **{scanner.capitalize()}** | {s['scanned']} | {s['evaded']} | {s['rate']:.1f}% |"
+        )
+    return lines
+
+
 def query_campaign_stats(db_path: str) -> dict:
     """Read empirical campaign statistics from the SQLite database.
 
@@ -1052,6 +1172,10 @@ def query_strategy_effectiveness(db_path: str) -> list[dict]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run quantitative evaluation suite.")
     ap.add_argument("--db", default="data/regenbench_campaign.db", help="campaign SQLite DB path")
+    ap.add_argument("--feedback-off-db", default=DEFAULT_FEEDBACK_OFF_DB,
+                    help="feedback-off ablation DB (RQ2 control; not ShadowPickle)")
+    ap.add_argument("--shadowpickle-db", default=DEFAULT_SHADOWPICKLE_FIXED_DB,
+                    help="fixed-artifact ShadowPickle baseline DB")
     ap.add_argument("--quick", action="store_true", help="quick evaluation mode")
     ap.add_argument("--corpus-dir", default="real_benign_corpus/all",
                     help="real benign corpus directory for RQ3 FP study")
@@ -1211,29 +1335,20 @@ def main(argv: list[str] | None = None) -> int:
 
     # 5. Shelf-Life / Decay (T7.9): only report rescans that actually ran.
     from pipeline.shelf_life import ShelfLifeTracker
-    decay_curve = ShelfLifeTracker(db_path=args.db).compute_decay_curve()
+    _shelf_db = os.path.join(os.path.dirname(args.db) or ".", "shelf_life.db")
+    decay_curve = (
+        ShelfLifeTracker(db_path=args.db).compute_decay_curve()
+        if os.path.exists(_shelf_db) else {}
+    )
 
-    # ShadowPickle baseline stats (needed for RQ1 report)
-    sp_db = "data/regenbench_shadowpickle.db"
-    sp_scanner_stats = {}
-    sp_pk_evaded = sp_pk_rate = sp_fk_evaded = sp_fk_rate = sp_ms_evaded = sp_ms_rate = 0
-    sp_bypass_rate = 0.0
-    if os.path.exists(sp_db):
-        sp_stats = query_campaign_stats(sp_db)
-        sp_scanner_stats = query_scanner_stats(sp_db)
-        if sp_stats["has_data"]:
-            sp_valid = sp_stats["valid_candidates"]
-            sp_bypasses = sp_stats["confirmed_bypasses"]
-            sp_bypass_rate = sp_bypasses / max(1, sp_valid) * 100
-            if sp_scanner_stats:
-                sp_pk_evaded = sp_scanner_stats.get("picklescan", {"evaded": 0})["evaded"]
-                sp_pk_rate = sp_scanner_stats.get("picklescan", {"rate": 0.0})["rate"]
-                sp_fk_evaded = sp_scanner_stats.get("fickling", {"evaded": 0})["evaded"]
-                sp_fk_rate = sp_scanner_stats.get("fickling", {"rate": 0.0})["rate"]
-                sp_ms_evaded = sp_scanner_stats.get("modelscan", {"evaded": 0})["evaded"]
-                sp_ms_rate = sp_scanner_stats.get("modelscan", {"rate": 0.0})["rate"]
+    # Separate baseline/control stats (T3/WS1):
+    #   feedback-off ablation = ReGenBench generator with feedback off (RQ2 control)
+    #   fixed ShadowPickle    = deterministic reproduction of the 3 published attacks
+    feedback_off = query_baseline_stats(args.feedback_off_db)
+    fixed_shadowpickle = query_baseline_stats(args.shadowpickle_db)
 
     fuzz_bypass_rate = confirmed_bypass_count / max(1, valid_candidates) * 100
+    h1_automation_ok = stats["has_data"] and confirmed_bypass_count > 0
 
     # Write evaluation report T7.11 to docs/evaluation-report.md
     docs_dir = "docs"
@@ -1245,23 +1360,36 @@ def main(argv: list[str] | None = None) -> int:
         "",
         f"This report presents the statistically supported answers to our core Research Questions (RQ1-RQ4) and evaluates hypotheses (H1-H3) using the measured results of the campaign database `{args.db}` ({len(run_evasion)} campaign runs, {valid_candidates} valid candidates).",
         "",
-        f"**Data provenance**: campaign database `{args.db}`; all reported figures are measured or explicitly marked unassessed.",
+        f"**Data provenance**: campaign database `{args.db}`; all reported figures are measured or explicitly marked not measured.",
         "",
         "## RQ1: Robustness of Static Scanners",
-        "**Hypothesis H1**: *Directed fuzzing achieves high evasion rates against static scanners compared to published baselines.*",
+        "**Hypothesis H1 (reframed)**: *Coverage-guided fuzzing automates the discovery of handcrafted-style pickle attacks at comparable cost; it is not claimed to beat ShadowPickle's published evasion rate.*",
         "",
-        "The proposal frames H1 as a relative improvement over handcrafted ShadowPickle baselines: "
-        "\"Coverage-guided generation surfaces bypass families beyond ShadowPickle's handcrafted "
-        "three, within a comparable compute budget.\" The metric is **fuzzing evasion vs ShadowPickle "
-        "baseline**, not an absolute 70% threshold. We report per-scanner evasion rates for both "
-        "fuzzing campaigns and the ShadowPickle baseline to show where the improvement concentrates.",
+        "ShadowPickle's published evasion rate is **63%** (cited explicitly for reference). "
+        "H1 is an automation claim — whether the pipeline can automate producing attacks of "
+        "the handcrafted ShadowPickle families at comparable cost — not a claim of superiority "
+        "over 63%. The feedback-off ablation below is ReGenBench's own generator "
+        "with feedback disabled (RQ2 control), not ShadowPickle.",
         "",
-        "### Evasion Rates: Fuzzing Campaigns vs ShadowPickle Baseline",
-        "| Scanner | Admitted | Fuzzing Evasions | Fuzzing Rate | Baseline Evasions | Baseline Rate |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: |",
-        f"| **PickleScan** | {pk_admitted} | {picklescan_evaded} | {pk_evasion * 100:.1f}% | {sp_pk_evaded if 'sp_pk_evaded' in locals() else '—'} | {sp_pk_rate if 'sp_pk_rate' in locals() else '—'} |",
-        f"| **Fickling** | {fk_admitted} | {fickling_evaded} | {fk_evasion * 100:.1f}% | {sp_fk_evaded if 'sp_fk_evaded' in locals() else '—'} | {sp_fk_rate if 'sp_fk_rate' in locals() else '—'} |",
-        f"| **ModelScan** | {ms_admitted} | {modelscan_evaded} | {ms_evasion * 100:.1f}% | {sp_ms_evaded if 'sp_ms_evaded' in locals() else '—'} | {sp_ms_rate if 'sp_ms_rate' in locals() else '—'} |",
+        "### Baseline and Control Comparison (three distinct numbers)",
+        "",
+        *baseline_three_number_lines(
+            confirmed_bypass_count, valid_candidates, feedback_off, fixed_shadowpickle),
+        "",
+        "### Evasion Rates: ReGenBench Fuzzing Campaigns",
+        "| Scanner | Admitted | Evasions | Evasion Rate |",
+        "| :--- | :---: | :---: | :---: |",
+        f"| **PickleScan** | {pk_admitted} | {picklescan_evaded} | {pk_evasion * 100:.1f}% |",
+        f"| **Fickling** | {fk_admitted} | {fickling_evaded} | {fk_evasion * 100:.1f}% |",
+        f"| **ModelScan** | {ms_admitted} | {modelscan_evaded} | {ms_evasion * 100:.1f}% |",
+        "",
+        *baseline_per_scanner_lines(
+            "Feedback-off ablation per-scanner (RQ2 control, NOT ShadowPickle)",
+            feedback_off),
+        "",
+        *baseline_per_scanner_lines(
+            "ShadowPickle fixed-artifact reproduction per-scanner (same panel)",
+            fixed_shadowpickle),
         "",
         "### Genuine vs Aggregate Panel Evasion (Metric Disaggregation)",
         "**Genuine Panel** = PickleScan + ModelScan (scanners with recursive GLOBAL/AST rules). "
@@ -1277,16 +1405,17 @@ def main(argv: list[str] | None = None) -> int:
         f"| **Genuine Panel** (PickleScan + ModelScan) | {genuine_admitted} | {genuine_evaded} | {genuine_rate:.1f}% | Harmonic / joint genuine evasion rate |",
         f"| **Aggregate Panel** (All Scanners) | {aggregate_admitted} | {aggregate_evaded} | {aggregate_rate:.1f}% | Full panel metric |",
         "",
-        "**Verdict on H1 (relative to baseline)**: "
+        "**Verdict on H1 (automation at comparable cost)**: "
         + (
-            "Supported. Fuzzing campaigns achieve higher evasion rates than the ShadowPickle baseline "
-            "across all scanners. The improvement concentrates on PickleScan and ModelScan, where the "
-            "baseline evasion is near zero."
-            if stats["has_data"] and fuzz_bypass_rate > sp_bypass_rate
+            "Supported as an automation claim — the pipeline generated "
+            f"{confirmed_bypass_count} execution-confirmed bypass(es) across the "
+            "campaign without handcrafting each artifact. This is NOT a superiority "
+            f"claim over ShadowPickle's published 63%."
+            if h1_automation_ok
             else (
                 "Not assessable: the campaign database is empty."
                 if not stats["has_data"]
-                else "Not supported on current data: fuzzing campaigns do not exceed ShadowPickle baseline."
+                else "Not supported on current data: no execution-confirmed bypasses were measured."
             )
         ),
         "",
@@ -1294,13 +1423,11 @@ def main(argv: list[str] | None = None) -> int:
         "",
         "**Original RQ1 framing**: \"Discovering novel semantic attack families\"",
         "",
-        "**Re-scoped RQ1 framing**: \"Automated high-yield generation, structural parameterization, and signature-evasion optimization of third-party injection sinks.\"",
+        "**Re-scoped RQ1 framing**: \"Automated generation of handcrafted-style injection sinks at comparable cost to manual artifact authoring.\"",
         "",
-        "**Evidence**: Fuzzing generated 2 semantic fingerprints within the `pypi_injected` template family using `splice` transport:",
-        "- `[IPython.utils.process.system]` via splice",
-        "- `[(none)]` via splice",
-        "",
-        "No genuinely novel attack families (beyond the ShadowPickle template set) were discovered. The relative performance gain against the ShadowPickle baseline remains the primary quantitative claim.",
+        "No genuinely novel attack families (beyond the ShadowPickle template set) are claimed; "
+        "the contribution is automation of handcrafted attacks at comparable cost, not superiority "
+        "over ShadowPickle's published 63% evasion rate.",
         "",
         "---",
         "",
@@ -1484,59 +1611,35 @@ def main(argv: list[str] | None = None) -> int:
         "",
         "---",
         "",
-        "## ShadowPickle Baseline Comparison (H1)",
+        "## Baseline Provenance and H1 Reframing",
         "",
-        "**Hypothesis H1**: *Directed fuzzing achieves higher evasion rates than handcrafted ShadowPickle families.*",
+        "**Hypothesis H1 (reframed)**: *Coverage-guided fuzzing automates producing handcrafted-style "
+        "pickle attacks at comparable cost; it does not claim to beat ShadowPickle's published "
+        "evasion rate of 63%.*",
         "",
-        "The ShadowPickle baseline measures evasion rates of the 4 handcrafted families "
-        "(overwritten, external, indirect_chain, pypi_injected) under the same "
-        "scanner panel and execution oracle as the fuzzing campaigns.",
+        "The three numbers below are kept distinct: ReGenBench's measured confirmed-bypass rate, "
+        "the feedback-off ablation of ReGenBench's own generator (RQ2 control, not ShadowPickle), "
+        "and ShadowPickle's real published 63% evasion rate. The deterministic fixed-artifact "
+        "reproduction of ShadowPickle's three published attacks (PyPI Injected, External Module, "
+        "Overwritten Module) is shown separately on the same panel.",
+        "",
+        *baseline_three_number_lines(
+            confirmed_bypass_count, valid_candidates, feedback_off, fixed_shadowpickle),
+        "",
+        "**Verdict on H1 (automation at comparable cost)**: "
+        + (
+            "Supported as an automation claim — the pipeline generated "
+            f"{confirmed_bypass_count} execution-confirmed bypass(es) without handcrafting each "
+            "artifact. This is not a superiority claim over ShadowPickle's 63%."
+            if stats["has_data"] and confirmed_bypass_count > 0
+            else (
+                "Not assessable: the campaign database is empty."
+                if not stats["has_data"]
+                else "Not supported on current data: no execution-confirmed bypasses were measured."
+            )
+        ),
+        "",
     ])
-    
-    # Check for ShadowPickle baseline DB
-    sp_db = "data/regenbench_shadowpickle.db"
-    sp_scanner_stats = {}
-    sp_pk_evaded = sp_pk_rate = sp_fk_evaded = sp_fk_rate = sp_ms_evaded = sp_ms_rate = 0
-    sp_bypass_rate = 0.0
-    if os.path.exists(sp_db):
-        sp_stats = query_campaign_stats(sp_db)
-        sp_scanner_stats = query_scanner_stats(sp_db)
-        if sp_stats["has_data"]:
-            sp_total = sp_stats["total_candidates"]
-            sp_valid = sp_stats["valid_candidates"]
-            sp_bypasses = sp_stats["confirmed_bypasses"]
-            sp_bypass_rate = sp_bypasses / max(1, sp_valid) * 100
-            report_lines.append(f"ShadowPickle baseline: {sp_bypasses}/{sp_valid} valid candidates bypassed ({sp_bypass_rate:.1f}%)")
-            
-            # Per-scanner baseline evasion rates
-            if sp_scanner_stats:
-                sp_pk_evaded = sp_scanner_stats.get("picklescan", {"evaded": 0})["evaded"]
-                sp_pk_rate = sp_scanner_stats.get("picklescan", {"rate": 0.0})["rate"]
-                sp_fk_evaded = sp_scanner_stats.get("fickling", {"evaded": 0})["evaded"]
-                sp_fk_rate = sp_scanner_stats.get("fickling", {"rate": 0.0})["rate"]
-                sp_ms_evaded = sp_scanner_stats.get("modelscan", {"evaded": 0})["evaded"]
-                sp_ms_rate = sp_scanner_stats.get("modelscan", {"rate": 0.0})["rate"]
-                report_lines.append("### ShadowPickle Baseline Per-Scanner Evasion")
-                report_lines.append("| Scanner | Admitted | Evasions | Evasion Rate |")
-                report_lines.append("| :--- | :---: | :---: | :---: |")
-                for scanner in ("picklescan", "fickling", "modelscan"):
-                    s = sp_scanner_stats.get(scanner, {"scanned": 0, "evaded": 0, "rate": 0.0})
-                    report_lines.append(f"| **{scanner.capitalize()}** | {s['scanned']} | {s['evaded']} | {s['rate']:.1f}% |")
-                report_lines.append("")
-            
-            # Compare with fuzzing campaigns
-            if stats["has_data"] and valid_candidates > 0:
-                fuzz_bypass_rate = confirmed_bypass_count / max(1, valid_candidates) * 100
-                report_lines.append(f"Fuzzing campaigns: {confirmed_bypass_count}/{valid_candidates} valid candidates bypassed ({fuzz_bypass_rate:.1f}%)")
-                if fuzz_bypass_rate > sp_bypass_rate:
-                    report_lines.append("**Verdict on H1**: Supported. Fuzzing campaigns achieve higher bypass rates than ShadowPickle baseline.")
-                else:
-                    report_lines.append("**Verdict on H1**: Not supported. Fuzzing campaigns do not exceed ShadowPickle baseline.")
-        else:
-            report_lines.append("ShadowPickle baseline DB exists but has no data.")
-    else:
-        report_lines.append("ShadowPickle baseline not run. Execute `scripts/run_shadowpickle_baseline.py` to generate baseline.")
-    
     report_lines.extend([
         "",
         "## Semantic Fingerprint Analysis (Novelty Detection)",
@@ -1618,7 +1721,7 @@ def main(argv: list[str] | None = None) -> int:
     report_lines.extend([
         "",
         "## Conclusion",
-        "All reported quantities are measured from the campaign database or marked unassessed.",
+        "All reported quantities are measured from the campaign database or marked not measured.",
     ])
 
     with open(report_path, "w") as f:
