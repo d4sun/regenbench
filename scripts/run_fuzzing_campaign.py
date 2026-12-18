@@ -47,6 +47,8 @@ from pipeline.db import (
 )
 from pipeline.comparator import check_bypass_tier, is_confirmed_bypass
 from pipeline.fitness import compute_fitness, compute_fitness_multi, compute_fitness_oracle_aware, compute_fitness_lexicographic, compute_fitness_continuous, compute_fitness_coverage_guided, FitnessMode
+from pipeline.fitness import compute_fitness_novel_bypass  # T5.2
+from pipeline.feedback import BypassSignatureTracker, bypass_signature  # T5.2
 from pipeline.feedback import CoverageTracker, FeedbackController, NoveltyTracker
 from pipeline.registry import load_registry
 from pipeline.templates import FAMILIES, PT_FAMILIES, FAMILY_LABELS, GGUF_FAMILIES, family_format
@@ -119,7 +121,7 @@ def parse_args() -> argparse.Namespace:
                      help="comma-separated fixed strategy subset "
                           "(stack_global_encoding,payload_obfuscation,"
                           "indirect_chain,nested_loads_wrap); overrides mode")
-    ap.add_argument("--fitness-mode", choices=["current", "oracle_aware", "oracle_dominant", "continuous", "coverage_guided"],
+    ap.add_argument("--fitness-mode", choices=["current", "oracle_aware", "oracle_dominant", "continuous", "coverage_guided", "novel_bypass"],
                       default="current",
                       help="fitness computation mode for ablation: "
                            "'current' = panel evasion + boundary + novelty; "
@@ -461,6 +463,7 @@ def run_campaign(args: argparse.Namespace) -> int:
 
         # Parse fitness mode
         fitness_mode = FitnessMode(args.fitness_mode)
+        bypass_tracker = BypassSignatureTracker()
 
         def _pick_strategies() -> list[str]:
             if fixed_strategies is not None:
@@ -875,6 +878,27 @@ def run_campaign(args: argparse.Namespace) -> int:
                         )
                     else:
                         fit_score = 0.0
+                elif fitness_mode == FitnessMode.NOVEL_BYPASS:
+                    # T5.2: a bypass signature seen before earns no novelty/oracle credit
+                    evaded = [sc for sc, v in scanner_verdicts.items() if v == "benign"]
+                    all_evaded = bool(evaded) and len(evaded) == len(scanner_verdicts)
+                    sig = bypass_signature(
+                        evaded,
+                        f"{chosen_callable[0]}::{chosen_callable[1]}" if chosen_callable else f"family::{attack_family}",
+                        cand_transport,
+                    )
+                    confirmed_bypass = is_valid and all_evaded
+                    fit_score = compute_fitness_novel_bypass(
+                        scanner_verdicts=scanner_verdicts,
+                        execution_oracle_verdict=execution_oracle_verdict,
+                        is_valid=is_valid,
+                        decision_score=decision_score,
+                        bypass_seen=confirmed_bypass and bypass_tracker.is_seen(sig),
+                        novelty_score=nov if args.mode == "guided" else 0.0,
+                        coverage_delta=coverage_delta,
+                    )
+                    if confirmed_bypass:
+                        bypass_tracker.record(sig)
                 elif fitness_mode == FitnessMode.COVERAGE_GUIDED:
                     # Coverage-guided: coverage delta as primary when evasion plateaus
                     if use_multi_fitness:

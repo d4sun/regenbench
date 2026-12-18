@@ -774,3 +774,40 @@ class FeedbackController:
             self.op_swap_prob = max(MIN_OP_SWAP, self.op_swap_prob - 0.03)
             self.callable_sub_prob = max(MIN_CALLABLE_SUB, self.callable_sub_prob - 0.03)
             self.arg_fuzz_prob = max(MIN_ARG_FUZZ, self.arg_fuzz_prob - 0.03)
+
+
+def bypass_signature(evaded_scanners, callable_key, transport) -> tuple:
+    """Identity of a confirmed bypass: (evaded scanners, callable, transport).
+
+    ``callable_key`` is ``"module::name"`` or a ``"family::<name>"`` label for
+    template families without a chosen callable; ``None`` maps to ``"none"``.
+    """
+    return (
+        tuple(sorted(set(evaded_scanners))),
+        callable_key or "none",
+        transport or "loads",
+    )
+
+
+class BypassSignatureTracker:
+    """Tracks which confirmed-bypass signatures have already been found (T5.2).
+
+    A bypass whose signature was seen before earns no novelty or oracle
+    credit, so the search is pushed toward distinct bypass families.
+    """
+
+    def __init__(self):
+        self._seen: set[tuple] = set()
+
+    def is_seen(self, signature: tuple) -> bool:
+        return signature in self._seen
+
+    def record(self, signature: tuple) -> bool:
+        """Record a signature; return True if it was novel."""
+        if signature in self._seen:
+            return False
+        self._seen.add(signature)
+        return True
+
+    def __len__(self) -> int:
+        return len(self._seen)

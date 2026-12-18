@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import statistics
@@ -564,6 +565,404 @@ def wilcoxon_test(guided: list[int], unguided: list[int],
     except Exception as e:
         res["note"] = f"wilcoxon failed: {e}"
     return res
+
+
+def _percentile(sorted_values: list[float], p: float) -> float | None:
+    """Linear-interpolated percentile (same as numpy's default / inclusive)."""
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    idx = (len(sorted_values) - 1) * p
+    lo = int(math.floor(idx))
+    hi = int(math.ceil(idx))
+    if lo == hi:
+        return float(sorted_values[lo])
+    frac = idx - lo
+    return float(sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * frac)
+
+
+def median_iqr(values: list[float]) -> dict:
+    """Median, quartiles and IQR for a sample (unit is the supplied values).
+
+    Returns ``None`` entries when the sample is empty. A single observation has
+    IQR 0 by definition; the report never hides the fact that n=1.
+    """
+    vals = sorted(float(v) for v in values)
+    n = len(vals)
+    if n == 0:
+        return {"n": 0, "median": None, "q1": None, "q3": None, "iqr": None}
+    med = _percentile(vals, 0.5)
+    q1 = _percentile(vals, 0.25)
+    q3 = _percentile(vals, 0.75)
+    return {
+        "n": n,
+        "median": med,
+        "q1": q1,
+        "q3": q3,
+        "iqr": float(q3 - q1),
+    }
+
+
+def _average_ranks(values: list[float]) -> tuple[list[float], list[int]]:
+    """1-based average ranks for *values* and the tie-group sizes."""
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    tie_sizes: list[int] = []
+    k = 0
+    while k < len(order):
+        j = k
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[k]]:
+            j += 1
+        avg = (k + j + 2) / 2.0  # average of 1-based ranks k+1..j+1
+        for t in range(k, j + 1):
+            ranks[order[t]] = avg
+        tie_sizes.append(j - k + 1)
+        k = j + 1
+    return ranks, tie_sizes
+
+
+def _mann_whitney_exact_p(n_a: int, n_b: int, u_obs: float) -> float:
+    """Exact two-sided Mann-Whitney p-value for untied data.
+
+    Dynamic programming over subsets of ranks: counts the number of ways to
+    choose ``n_a`` ranks from ``1..n_a+n_b`` with each rank sum, then sums
+    outcomes at least as extreme (in |U - n_a*n_b/2|) as the observed U.
+    """
+    n_total = n_a + n_b
+    max_sum = n_total * (n_total + 1) // 2
+    # dp[k][s] = number of ways to choose k ranks with sum s
+    dp = [[0] * (max_sum + 1) for _ in range(n_a + 1)]
+    dp[0][0] = 1
+    for rank in range(1, n_total + 1):
+        for k in range(min(n_a, rank), 0, -1):
+            prev = dp[k - 1]
+            cur = dp[k]
+            for s in range(max_sum, rank - 1, -1):
+                if prev[s - rank]:
+                    cur[s] += prev[s - rank]
+    counts = dp[n_a]
+    total = sum(counts)  # C(n_total, n_a)
+    if total == 0:
+        return 1.0
+    # U = rank_sum - n_a(n_a+1)/2; mean = n_a*n_b/2. Compare
+    # 2*|U - mean| = |2*U - n_a*n_b| in integer arithmetic.
+    obs_scaled = abs(2 * int(round(u_obs)) - n_a * n_b)
+    extreme = 0
+    base = n_a * (n_a + 1) // 2
+    for rank_sum, cnt in enumerate(counts):
+        if cnt == 0:
+            continue
+        u = rank_sum - base
+        if abs(2 * u - n_a * n_b) >= obs_scaled:
+            extreme += cnt
+    return float(extreme / total)
+
+
+def mann_whitney_u(a: list[float], b: list[float],
+                   seed: int | None = None) -> dict:
+    """Two-sided Mann-Whitney U test comparing two independent samples.
+
+    The unit of analysis is caller-defined (for WS2, one value per campaign
+    run/replicate). Uses scipy when installed; otherwise an exact
+    rank-combination DP for untied samples and a tie/continuity-corrected
+    normal approximation for tied samples. Degenerate inputs return an explicit
+    ``not computed`` note instead of a fabricated p-value.
+    """
+    a = [float(x) for x in a]
+    b = [float(x) for x in b]
+    n_a, n_b = len(a), len(b)
+    res = {
+        "n_a": n_a, "n_b": n_b,
+        "u_a": None, "u_b": None, "u_min": None,
+        "p_value": None, "method": None, "note": None,
+    }
+    if n_a == 0 or n_b == 0:
+        res["note"] = "not computed: one group has no per-run observations"
+        return res
+    combined = a + b
+    ranks, tie_sizes = _average_ranks(combined)
+    rank_sum_a = sum(ranks[:n_a])
+    u_a = rank_sum_a - n_a * (n_a + 1) / 2.0
+    u_b = n_a * n_b - u_a
+    res["u_a"] = float(u_a)
+    res["u_b"] = float(u_b)
+    res["u_min"] = float(min(u_a, u_b))
+
+    if len(set(combined)) == 1:
+        res["note"] = "not computed: all observations identical; test is not informative"
+        return res
+
+    try:
+        from scipy import stats
+        stat, p = stats.mannwhitneyu(a, b, alternative="two-sided")
+        res["u_a"] = float(stat)
+        res["u_b"] = float(n_a * n_b - stat)
+        res["u_min"] = float(min(res["u_a"], res["u_b"]))
+        res["p_value"] = float(p)
+        res["method"] = "scipy.stats.mannwhitneyu (two-sided)"
+        return res
+    except ImportError:
+        pass
+    except Exception as exc:  # pragma: no cover - scipy failure fallback
+        res["note"] = f"scipy Mann-Whitney failed ({exc}); using stdlib fallback"
+
+    has_ties = any(t > 1 for t in tie_sizes)
+    if not has_ties:
+        res["p_value"] = _mann_whitney_exact_p(n_a, n_b, u_a)
+        res["method"] = "exact Mann-Whitney U (rank-combination DP, two-sided)"
+        return res
+
+    n_total = n_a + n_b
+    mean = n_a * n_b / 2.0
+    tie_term = sum(t ** 3 - t for t in tie_sizes)
+    if n_total > 1:
+        variance = (n_a * n_b / 12.0) * (
+            (n_total + 1) - tie_term / (n_total * (n_total - 1))
+        )
+    else:
+        variance = 0.0
+    if variance <= 0:
+        res["note"] = "not computed: zero variance (all observations identical)"
+        return res
+    z = (abs(u_a - mean) - 0.5) / math.sqrt(variance)
+    if z < 0:
+        z = 0.0
+    res["p_value"] = float(math.erfc(z / math.sqrt(2.0)))
+    res["method"] = (
+        "Mann-Whitney U, normal approximation with tie and continuity correction (two-sided)"
+    )
+    return res
+
+
+def summarize_per_run_yield(run_evasion: list[dict], campaign_type: str) -> dict:
+    """Per-run confirmed-bypass yield for one campaign arm (unit = run)."""
+    rows = []
+    for run in run_evasion:
+        if run.get("campaign_type") != campaign_type:
+            continue
+        valid = run.get("valid_candidates", 0) or 0
+        confirmed = run.get("confirmed", 0) or 0
+        rate = (confirmed / valid * 100.0) if valid > 0 else None
+        rows.append({
+            **run,
+            "confirmed_yield_pct": rate,
+        })
+    rates = [r["confirmed_yield_pct"] for r in rows
+             if r["confirmed_yield_pct"] is not None]
+    summary = median_iqr(rates)
+    return {
+        "campaign_type": campaign_type,
+        "n_runs": len(rows),
+        "n_runs_with_valid": len(rates),
+        "rates_pct": rates,
+        "runs": rows,
+        "median": summary["median"],
+        "q1": summary["q1"],
+        "q3": summary["q3"],
+        "iqr": summary["iqr"],
+    }
+
+
+def compare_per_run_yield(run_evasion: list[dict],
+                          seed: int | None = None) -> dict:
+    """Guided vs unguided per-run yield comparison (Mann-Whitney U)."""
+    guided = summarize_per_run_yield(run_evasion, "guided")
+    unguided = summarize_per_run_yield(run_evasion, "unguided")
+    test = mann_whitney_u(guided["rates_pct"], unguided["rates_pct"], seed=seed)
+    return {"guided": guided, "unguided": unguided, "test": test}
+
+
+def summarize_q_first(bypass_q: dict, campaign_type: str) -> dict:
+    """Per-run Q_first values with median/IQR (right-censored values retained)."""
+    bucket = bypass_q.get(campaign_type, {}) or {}
+    values = [float(v) for v in bucket.get("first_bypasses", [])]
+    summary = median_iqr(values)
+    return {
+        "campaign_type": campaign_type,
+        "n_runs": len(values),
+        "values": values,
+        "censored": bucket.get("censored", 0),
+        "median": summary["median"],
+        "q1": summary["q1"],
+        "q3": summary["q3"],
+        "iqr": summary["iqr"],
+    }
+
+
+def format_median_iqr(summary: dict, unit: str = "%",
+                      decimals: int = 1) -> str:
+    """Render 'median X% (IQR Y%–Z%)' with explicit n_runs."""
+    if summary.get("median") is None:
+        return f"n_runs={summary.get('n_runs', 0)}, no valid per-run observations"
+    s = decimals
+    return (
+        f"n_runs={summary['n_runs']}, median={summary['median']:.{s}f}{unit} "
+        f"(IQR {summary['q1']:.{s}f}{unit}–{summary['q3']:.{s}f}{unit})"
+    )
+
+
+def format_mann_whitney(test: dict) -> str:
+    """Render the test name, U and p (or the explicit not-computed note)."""
+    if test.get("p_value") is None:
+        return test.get("note") or "Mann-Whitney U not computed"
+    return (
+        f"Mann-Whitney U={test.get('u_min', 0):.1f}, "
+        f"p={test['p_value']:.4g} ({test.get('method')})"
+    )
+
+
+def per_run_comparison_lines(run_evasion: list[dict],
+                             seed: int | None = None) -> tuple[list[str], dict]:
+    """Markdown lines + data for the per-run guided-vs-unguided headline.
+
+    Every claim carries n_runs, median±IQR and the test name (per Klees et al.
+    unit-of-analysis guidance).
+    """
+    comp = compare_per_run_yield(run_evasion, seed=seed)
+    guided, unguided, test = comp["guided"], comp["unguided"], comp["test"]
+    lines = [
+        "### Guided vs Unguided Per-Run Yield (unit = run)",
+        "",
+        "The unit of analysis is one campaign replicate (`run_id`), not the "
+        "individual candidate. Each replicate contributes one confirmed-bypass "
+        "yield: execution-confirmed & panel-all-benign / valid candidates.",
+        "",
+        "| Arm | n_runs | Per-run confirmed yield median | IQR (Q1–Q3) | Valid candidates | Confirmed bypasses |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for label, s in (("Guided (oracle_aware)", guided),
+                     ("Unguided (current)", unguided)):
+        if s["median"] is None:
+            med = "not computed"
+            iqr = "—"
+            q1 = q3 = None
+        else:
+            med = f"{s['median']:.1f}%"
+            iqr = f"{s['iqr']:.1f} pp ({s['q1']:.1f}%–{s['q3']:.1f}%)"
+        total_valid = sum(r.get("valid_candidates", 0) for r in s["runs"])
+        total_conf = sum(r.get("confirmed", 0) for r in s["runs"])
+        lines.append(
+            f"| {label} | {s['n_runs']} | {med} | {iqr} | {total_valid} | {total_conf} |"
+        )
+    lines.extend([
+        "",
+        f"**Guided vs unguided confirmed-bypass yield (per-run)**: "
+        f"guided {format_median_iqr(guided)} vs unguided {format_median_iqr(unguided)}; "
+        f"two-sided **{format_mann_whitney(test)}**.",
+        "",
+    ])
+    return lines, comp
+
+
+def render_per_run_boxplot_svg(comparison: dict, out_path: str,
+                               title: str = "Per-run confirmed-bypass yield") -> str:
+    """Emit a dependency-free SVG box plot (one box per arm; unit = run)."""
+    import os
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    width, height = 680, 420
+    left, right, top, bottom = 70, 30, 55, 65
+    plot_w = width - left - right
+    plot_h = height - top - bottom
+    groups = [
+        ("Guided", comparison.get("guided", {}), "#2563eb"),
+        ("Unguided", comparison.get("unguided", {}), "#d97706"),
+    ]
+    all_rates = [v for _, s, _ in groups for v in s.get("rates_pct", [])]
+    ymax = 100.0
+    if all_rates:
+        ymax = max(10.0, min(100.0, math.ceil(max(all_rates) / 10.0) * 10.0))
+
+    def y_of(value: float) -> float:
+        return top + plot_h - (max(0.0, min(ymax, value)) / ymax) * plot_h
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{title}">',
+        f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
+        f'<text x="{width/2:.0f}" y="26" text-anchor="middle" '
+        f'font-family="sans-serif" font-size="16" font-weight="620" fill="#111827">{title}</text>',
+        f'<text x="18" y="{top + plot_h/2:.0f}" transform="rotate(-90 18 {top + plot_h/2:.0f})" '
+        f'text-anchor="middle" font-family="sans-serif" font-size="12" fill="#374151">'
+        f'confirmed-bypass yield (%)</text>',
+    ]
+    # y grid + ticks
+    for i in range(0, 6):
+        val = ymax * i / 5.0
+        y = y_of(val)
+        parts.append(
+            f'<line x1="{left}" y1="{y:.1f}" x2="{left + plot_w}" y2="{y:.1f}" '
+            f'stroke="#e5e7eb" stroke-width="1"/>'
+        )
+        parts.append(
+            f'<text x="{left - 10}" y="{y + 4:.1f}" text-anchor="end" '
+            f'font-family="sans-serif" font-size="11" fill="#4b5563">{val:.0f}</text>'
+        )
+    parts.append(
+        f'<line x1="{left}" y1="{top + plot_h}" x2="{left + plot_w}" y2="{top + plot_h}" '
+        f'stroke="#374151" stroke-width="1.5"/>'
+    )
+    slot = plot_w / max(1, len(groups))
+    for idx, (label, summary, color) in enumerate(groups):
+        cx = left + slot * (idx + 0.5)
+        box_w = min(120.0, slot * 0.45)
+        x0, x1 = cx - box_w / 2, cx + box_w / 2
+        rates = summary.get("rates_pct", [])
+        if rates:
+            med = summary.get("median")
+            q1 = summary.get("q1")
+            q3 = summary.get("q3")
+            lo, hi = min(rates), max(rates)
+            # whiskers
+            parts.append(
+                f'<line x1="{cx:.1f}" y1="{y_of(lo):.1f}" x2="{cx:.1f}" '
+                f'y2="{y_of(hi):.1f}" stroke="{color}" stroke-width="2"/>'
+            )
+            for v in (lo, hi):
+                parts.append(
+                    f'<line x1="{cx - box_w/4:.1f}" y1="{y_of(v):.1f}" '
+                    f'x2="{cx + box_w/4:.1f}" y2="{y_of(v):.1f}" '
+                    f'stroke="{color}" stroke-width="2"/>'
+                )
+            box_top, box_bottom = y_of(q3), y_of(q1)
+            box_h = max(2.0, box_bottom - box_top)
+            parts.append(
+                f'<rect x="{x0:.1f}" y="{box_top:.1f}" width="{box_w:.1f}" '
+                f'height="{box_h:.1f}" fill="{color}" fill-opacity="0.22" '
+                f'stroke="{color}" stroke-width="2"/>'
+            )
+            parts.append(
+                f'<line x1="{x0:.1f}" y1="{y_of(med):.1f}" x2="{x1:.1f}" '
+                f'y2="{y_of(med):.1f}" stroke="{color}" stroke-width="3"/>'
+            )
+            # observed replicate points, deterministic horizontal jitter
+            offsets = [(-0.28 + 0.56 * (j / max(1, len(rates) - 1))) if len(rates) > 1 else 0.0
+                       for j in range(len(rates))]
+            for j, (v, off) in enumerate(zip(rates, offsets)):
+                parts.append(
+                    f'<circle cx="{cx + off * box_w:.1f}" cy="{y_of(v):.1f}" r="3.2" '
+                    f'fill="{color}" fill-opacity="0.75"/>'
+                )
+            summary_label = f"n_runs={summary.get('n_runs', 0)}; median={med:.1f}%"
+        else:
+            parts.append(
+                f'<text x="{cx:.1f}" y="{top + plot_h/2:.1f}" text-anchor="middle" '
+                f'font-family="sans-serif" font-size="12" fill="#6b7280">no runs</text>'
+            )
+            summary_label = "no runs"
+        parts.append(
+            f'<text x="{cx:.1f}" y="{top + plot_h + 24}" text-anchor="middle" '
+            f'font-family="sans-serif" font-size="13" font-weight="600" fill="#111827">{label}</text>'
+        )
+        parts.append(
+            f'<text x="{cx:.1f}" y="{top + plot_h + 42}" text-anchor="middle" '
+            f'font-family="sans-serif" font-size="11" fill="#4b5563">{summary_label}</text>'
+        )
+    parts.append("</svg>\n")
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(parts))
+    return out_path
 
 
 def _normal_tail_p(z: float) -> float:
@@ -1288,18 +1687,22 @@ def main(argv: list[str] | None = None) -> int:
     fk_ci_low, fk_ci_high = bootstrap_ci(fk_data, seed=args.seed)
     ms_ci_low, ms_ci_high = bootstrap_ci(ms_data, seed=args.seed)
 
-    # RQ2: Wilcoxon signed-rank test (guided vs unguided queries-to-first-bypass)
+    # RQ2: Mann-Whitney U over per-run (replicate) Q_first values.
     bypass_q = query_bypass_queries(args.db)
     guided_q = bypass_q.get("guided", {}).get("first_bypasses", [])
     unguided_q = bypass_q.get("unguided", {}).get("first_bypasses", [])
-    rq2_result = wilcoxon_test(guided_q, unguided_q, seed=args.seed)
+    guided_q_summary = summarize_q_first(bypass_q, "guided")
+    unguided_q_summary = summarize_q_first(bypass_q, "unguided")
+    q_test = mann_whitney_u(guided_q, unguided_q, seed=args.seed)
 
     # Per-run (replicate) summaries for the guided-vs-unguided ablation table.
     run_evasion = query_run_evasion(args.db)
     coverage_history = query_coverage_history(args.db)
+    per_run_comp = compare_per_run_yield(run_evasion, seed=args.seed)
 
-    # T7.10: two-proportion z-test / Fisher's exact comparing guided vs
-    # unguided confirmed-bypass rates (per-run valid-candidate denominators).
+    # T7.10: pooled candidate-level proportion test retained only as a
+    # descriptive statistic (treats candidates as independent -> anti-conservative).
+    # It is NOT used as the inferential headline; the unit of analysis is the run.
     def _aggregate_confirmed(campaign_type: str) -> tuple[int, int]:
         rows = [r for r in run_evasion if r["campaign_type"] == campaign_type]
         return (sum(r["confirmed"] for r in rows),
@@ -1314,18 +1717,13 @@ def main(argv: list[str] | None = None) -> int:
                 g_evaded, g_admitted, u_evaded, u_admitted, seed=args.seed)
 
     if guided_q or unguided_q:
-        rq2_parts = []
-        for name, qs in (("guided", guided_q), ("unguided", unguided_q)):
-            cens = bypass_q.get(name, {}).get("censored", 0)
-            rq2_parts.append(
-                f"{name}: Q_first per replicate = {qs} "
-                f"(censored={cens}; right-censored at total+1 when no bypass found)"
-            )
-        rq2_text = "; ".join(rq2_parts) + "; " + (
-            f"Wilcoxon signed-rank (paired, n={rq2_result['n_pairs']}): "
-            f"statistic={rq2_result['statistic']}, p={rq2_result['p_value']}"
-            if rq2_result["p_value"] is not None
-            else f"test not run: {rq2_result['note']}"
+        rq2_text = (
+            f"guided {format_median_iqr(guided_q_summary, unit='', decimals=1)} "
+            f"(censored={guided_q_summary['censored']}; Q_first per run = {guided_q}); "
+            f"unguided {format_median_iqr(unguided_q_summary, unit='', decimals=1)} "
+            f"(censored={unguided_q_summary['censored']}; Q_first per run = {unguided_q}); "
+            f"two-sided **{format_mann_whitney(q_test)}**. "
+            "Right-censored runs with no bypass are recorded at total candidates + 1."
         )
     else:
         rq2_text = (
@@ -1354,6 +1752,11 @@ def main(argv: list[str] | None = None) -> int:
     docs_dir = "docs"
     os.makedirs(docs_dir, exist_ok=True)
     report_path = os.path.join(docs_dir, "evaluation-report.md")
+    plot_rel = os.path.join("images", "per-run-yield.svg")
+    render_per_run_boxplot_svg(
+        per_run_comp, os.path.join(docs_dir, plot_rel),
+        title="Per-run confirmed-bypass yield (guided vs unguided)",
+    )
 
     report_lines = [
         "# ReGenBench Quantitative Evaluation & Ablation Report",
@@ -1432,10 +1835,12 @@ def main(argv: list[str] | None = None) -> int:
         "---",
         "",
         "## RQ2: Search Efficiency",
-        "We measured the number of queries/candidates generated before reaching the first confirmed scanner bypass, per campaign replicate (per run_id, ordered by round).",
-        f"- **Queries-to-First-Bypass**: {rq2_text}",
+        "We measured the number of queries/candidates generated before reaching the first confirmed scanner bypass, per campaign replicate (per run_id, ordered by round). The unit of analysis is the run.",
+        f"- **Queries-to-First-Bypass (per-run)**: {rq2_text}",
         "",
-        "**Re-framing Note**: The Q_first values indicate high sink susceptibility rather than search convergence. Both modes find bypasses quickly because the `pypi_injected` + `splice` vector is highly effective against all scanners. Search efficiency is better characterized by **Candidate Bypass Yield** (guided vs unguided confirmed-bypass rates in Ablation 1). This ablation carries the search-efficiency claim rather than Q_first.",
+        f"![Per-run confirmed-bypass yield]({plot_rel.replace(os.sep, '/')})",
+        "",
+        "**Re-framing Note**: The Q_first values indicate high sink susceptibility rather than search convergence. Both modes find bypasses quickly because the `pypi_injected` + `splice` vector is highly effective against all scanners. Search efficiency is better characterized by **Candidate Bypass Yield** (guided vs unguided per-run confirmed-bypass rates in Ablation 1). This ablation carries the search-efficiency claim rather than Q_first.",
         "",
         "---",
         "",
@@ -1528,6 +1933,9 @@ def main(argv: list[str] | None = None) -> int:
             )
     else:
         report_lines.append("| — | — | no campaign data in DB | — | — | — | — |")
+    per_run_lines, _ = per_run_comparison_lines(run_evasion, seed=args.seed)
+    report_lines.append("")
+    report_lines.extend(per_run_lines)
     if unguided_fit is not None and unguided_evasion is not None:
         report_lines.append(
             f"- **Unguided ablation harness**: mean fitness {unguided_fit:.3f}, "
@@ -1543,7 +1951,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         method_note = f"method: {prop_test['method']}" if prop_test.get("method") else ""
         report_lines.append(
-            f"- **Guided vs unguided confirmed-bypass rates (T7.10)**: "
+            f"- **Pooled candidate-level z-test / Fisher's exact (descriptive only; "
+            f"treats candidates as independent and is not used for inference)**: "
             f"guided {prop_test['a_evaded']}/{prop_test['a_admitted']} vs "
             f"unguided {prop_test['b_evaded']}/{prop_test['b_admitted']} "
             f"({p_vals or prop_test.get('note') or 'not computed'}"

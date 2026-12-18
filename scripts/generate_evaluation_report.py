@@ -12,6 +12,9 @@ from scripts.run_evaluation_suite import (
     query_baseline_stats, baseline_three_number_lines,
     baseline_per_scanner_lines,
     bootstrap_ci, wilcoxon_test, two_proportion_test,
+    compare_per_run_yield, summarize_q_first, mann_whitney_u,
+    format_median_iqr, format_mann_whitney, per_run_comparison_lines,
+    render_per_run_boxplot_svg,
     _FP_AGREEMENT_DATA, detector_agreement, load_registry,
     DEFAULT_FEEDBACK_OFF_DB, DEFAULT_SHADOWPICKLE_FIXED_DB,
     PUBLISHED_SHADOWPICKLE_EVASION_PCT,
@@ -130,6 +133,10 @@ def main(argv: list[str] | None = None):
     unguided_q = bypass_q.get('unguided', {}).get('first_bypasses', [])
     
     run_evasion = query_run_evasion(db)
+    per_run_comp = compare_per_run_yield(run_evasion)
+    guided_q_summary = summarize_q_first(bypass_q, 'guided')
+    unguided_q_summary = summarize_q_first(bypass_q, 'unguided')
+    q_test = mann_whitney_u(guided_q, unguided_q)
     if run_evasion:
         g_evaded = sum(r['confirmed'] for r in run_evasion if r['campaign_type']=='guided')
         g_admitted = sum(r['valid_candidates'] for r in run_evasion if r['campaign_type']=='guided')
@@ -139,8 +146,6 @@ def main(argv: list[str] | None = None):
     else:
         g_evaded = g_admitted = u_evaded = u_admitted = 0
         prop = {}
-    
-    wilc = wilcoxon_test(guided_q, unguided_q)
     
     feedback_off = query_baseline_stats(args.feedback_off_db)
     fixed_shadowpickle = query_baseline_stats(args.shadowpickle_db)
@@ -167,6 +172,11 @@ def main(argv: list[str] | None = None):
     docs_dir = os.path.dirname(args.out) or "."
     os.makedirs(docs_dir, exist_ok=True)
     report_path = args.out
+    plot_rel = "images/per-run-yield.svg"
+    render_per_run_boxplot_svg(
+        per_run_comp, os.path.join(docs_dir, plot_rel),
+        title="Per-run confirmed-bypass yield (guided vs unguided)",
+    )
     
     report_lines = []
     report_lines.append("# ReGenBench Quantitative Evaluation & Ablation Report")
@@ -287,25 +297,43 @@ def main(argv: list[str] | None = None):
     report_lines.append("")
     report_lines.append(f"**{h2_status}** — {h2_evidence}.")
     report_lines.append("")
-    report_lines.append("### Guided vs Unguided Ablation (Candidate Bypass Yield)")
+    report_lines.append("### Guided vs Unguided Ablation (unit = run)")
     report_lines.append("")
-    report_lines.append("| Mode | Valid Candidates | Confirmed Bypasses | Yield |")
-    report_lines.append("|---|---:|---:|---:|")
-    report_lines.append(f"| Guided (oracle_aware) | {g_admitted} | {g_evaded} | {g_evaded/max(1,g_admitted)*100:.1f}% |")
-    report_lines.append(f"| Unguided (current) | {u_admitted} | {u_evaded} | {u_evaded/max(1,u_admitted)*100:.1f}% |")
+    per_run_lines, _ = per_run_comparison_lines(run_evasion)
+    report_lines.extend(per_run_lines)
+    report_lines.append(f"![Per-run confirmed-bypass yield]({plot_rel})")
     report_lines.append("")
-    fisher_p = prop.get('p_fisher', 0)
-    z_val = prop.get('z', 0)
-    z_p = prop.get('p_ztest', 0)
-    report_lines.append(f"**Fisher's exact p = {fisher_p:.2e}**, z-test p = {z_p:.2e} (z = {z_val:.2f}).")
+    if prop:
+        fisher_p = prop.get('p_fisher')
+        z_val = prop.get('z')
+        z_p = prop.get('p_ztest')
+        fisher_txt = f"{fisher_p:.3g}" if isinstance(fisher_p, (int, float)) else "not computed"
+        z_txt = f"{z_p:.3g}" if isinstance(z_p, (int, float)) else "not computed"
+        z_val_txt = f"{z_val:.2f}" if isinstance(z_val, (int, float)) else "not computed"
+        report_lines.append(
+            f"**Pooled candidate-level z-test / Fisher's exact (descriptive only; "
+            f"treats candidates as independent — not used for inference)**: "
+            f"Fisher p = {fisher_txt}, z-test p = {z_txt} (z = {z_val_txt})."
+        )
+    else:
+        report_lines.append("Pooled candidate-level z-test / Fisher's exact: not computed (no per-run data).")
     report_lines.append("")
-    report_lines.append(f"**Queries to first bypass (Q_first)**: Guided {guided_q}, Unguided {unguided_q}. ")
-    report_lines.append(f"Wilcoxon: {wilc.get('note', 'n/a')}. ")
+    report_lines.append(
+        f"**Queries to first bypass (Q_first, unit = run)**: "
+        f"guided {format_median_iqr(guided_q_summary, unit='', decimals=1)}; "
+        f"unguided {format_median_iqr(unguided_q_summary, unit='', decimals=1)}; "
+        f"two-sided **{format_mann_whitney(q_test)}**. "
+        f"Per-run values: guided {guided_q}, unguided {unguided_q} "
+        "(right-censored at total candidates + 1 when no bypass was found)."
+    )
     report_lines.append("")
-    guided_yield = g_evaded/max(1,g_admitted)*100
-    unguided_yield = u_evaded/max(1,u_admitted)*100
-    report_lines.append(f"The early Q_first for guided (median 1) reflects high sink susceptibility, not search convergence. ")
-    report_lines.append(f"Search efficiency is evidenced by **Candidate Bypass Yield**: guided {guided_yield:.1f}% vs unguided {unguided_yield:.1f}%.")
+    report_lines.append(
+        f"The early Q_first values reflect high sink susceptibility, not search "
+        f"convergence. **Search-efficiency claim (unit = run)**: "
+        f"guided {format_median_iqr(per_run_comp['guided'])} vs "
+        f"unguided {format_median_iqr(per_run_comp['unguided'])}; "
+        f"two-sided **{format_mann_whitney(per_run_comp['test'])}**."
+    )
     report_lines.append("")
     report_lines.append("## RQ3: False Positives on Benign Corpus")
     report_lines.append("")
