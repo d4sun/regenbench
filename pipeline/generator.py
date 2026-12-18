@@ -328,9 +328,18 @@ class CandidateGenerator:
             args = (expr_payload,)
         elif module == "numpy.testing._private.utils" and name == "runstring":
             args = (payload_code, {})
-        elif module == "posix" and name == "execv":
+        elif module in ("posix", "os") and name in ("execv", "execvp"):
             # execv(path, argv): run python3 with -c so the payload executes.
-            args = ("/usr/bin/env", ("python3", "-c", payload_code))
+            args = ("/usr/bin/python3", ("python3", "-c", payload_code))
+        elif module in ("posix", "os") and name == "execve":
+            # execve(path, argv, env): an empty env mapping is valid.
+            args = ("/usr/bin/python3", ("python3", "-c", payload_code), {})
+        elif module in ("posix", "os") and name in ("execl", "execlp"):
+            # execl(path, *argv): vararg form of execv.
+            args = ("/usr/bin/python3", "python3", "-c", payload_code)
+        elif module == "urllib.request" and name == "urlopen":
+            # urlopen takes a URL, not code; no inline-code form exists.
+            raise ValueError(f"unsupported callable for inline payload: {module}.{name}")
         elif module == "runpy" and name == "run_module":
             # run_module(name) cannot execute arbitrary inline code via a module
             # name; skip these candidates entirely so validity stays meaningful.
