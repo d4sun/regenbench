@@ -57,6 +57,14 @@ RUN python3.13 -m pip install --no-cache-dir \
         sympy==1.13.3 \
         ipython==8.30.0
 
+# transformers: the HF training metadata in seed and candidate pickles names
+# transformers.training_args and transformers.trainer_utils (see
+# pipeline/sanitizer.py). Without it, validity torch.load fails with
+# ModuleNotFoundError on every candidate and the campaign confirms nothing.
+# Pinned to 4.x: transformers 5.x dropped TrainingArguments.include_for_metrics,
+# so 4.x is the release that unpickles the HF training metadata in our seeds.
+RUN python3.13 -m pip install --no-cache-dir transformers==4.57.6 accelerate==1.16.0
+
 # Verify the base surface: torch + pickletools import, strace present.
 RUN python3.13 -c "import torch, pickletools; print('torch', torch.__version__)" \
     && strace --version | head -n1
