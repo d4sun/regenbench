@@ -78,6 +78,75 @@ def gguf_surface_summary(db: str) -> list[dict]:
     return out
 
 
+def query_bypass_diversity(db: str) -> dict:
+    """Distinct confirmed-bypass families/callables/signatures + entropy (T5.3).
+
+    A confirmed bypass is an execution-confirmed ``pt`` candidate whose
+    format-native panel scanners (picklescan, modelscan) all return ``benign``
+    — the same canonical predicate as :func:`pipeline.comparator.is_confirmed_bypass`.
+    Family = ``candidates.mutation_template``; the blind-spot signature is
+    ``(family, callable, transport)``. Generation diversity is computed over
+    the same DB on all valid ``pt`` candidates so bypass diversity can be read
+    alongside generation diversity. Every number is a SQL result; nothing is
+    hard-coded.
+    """
+    import sqlite3
+
+    from pipeline.feedback import CoverageTracker
+
+    empty_gen = {"total": 0, "distinct_families": 0, "entropy": 0.0,
+                 "family_counts": {}}
+    out = {"total": 0, "distinct_families": 0, "distinct_callables": 0,
+           "distinct_signatures": 0, "entropy": 0.0, "family_counts": {},
+           "generation": dict(empty_gen)}
+    if not os.path.exists(db):
+        return out
+    conn = sqlite3.connect(db)
+    try:
+        bypass_pred = confirmed_bypass_sql(
+            "c.candidate_id", "f.is_valid", scanners=("picklescan", "modelscan"))
+        rows = conn.execute(
+            f"""SELECT COALESCE(c.mutation_template, 'unknown'),
+                       COALESCE(c.callables_used, ''),
+                       COALESCE(f.transport, 'loads')
+                FROM candidates c
+                JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+                WHERE COALESCE(c.format, 'pt') = 'pt' AND {bypass_pred}"""
+        ).fetchall()
+        gen_rows = conn.execute(
+            """SELECT COALESCE(c.mutation_template, 'unknown'), COUNT(*)
+               FROM candidates c
+               JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+               WHERE COALESCE(c.format, 'pt') = 'pt' AND f.is_valid = 1
+               GROUP BY 1"""
+        ).fetchall()
+    finally:
+        conn.close()
+    family_counts: dict[str, int] = {}
+    callables: set[str] = set()
+    signatures: set[tuple] = set()
+    for family, callable_name, transport in rows:
+        family_counts[family] = family_counts.get(family, 0) + 1
+        callables.add(callable_name)
+        signatures.add((family, callable_name, transport))
+    out.update(
+        total=len(rows),
+        distinct_families=len(family_counts),
+        distinct_callables=len(callables),
+        distinct_signatures=len(signatures),
+        entropy=CoverageTracker.family_entropy(family_counts),
+        family_counts=family_counts,
+    )
+    gen_counts = {fam: n for fam, n in gen_rows}
+    out["generation"] = {
+        "total": sum(gen_counts.values()),
+        "distinct_families": len(gen_counts),
+        "entropy": CoverageTracker.family_entropy(gen_counts),
+        "family_counts": gen_counts,
+    }
+    return out
+
+
 def main(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description="Generate evaluation report from SQLite DBs.")
     ap.add_argument("--db", default="data/regenbench_campaign.db",
@@ -237,6 +306,35 @@ def main(argv: list[str] | None = None):
     report_lines.append("### Three Distinct Baseline / Control Numbers")
     report_lines.append("")
     report_lines.extend(baseline_three_number_lines(confirmed, valid, feedback_off, fixed_shadowpickle))
+    report_lines.append("")
+    diversity = query_bypass_diversity(db)
+    gen_div = diversity["generation"]
+    report_lines.append("### Bypass Diversity (lead RQ1 metric)")
+    report_lines.append("")
+    report_lines.append(
+        f"Confirmed pickle bypasses span **{diversity['distinct_families']} distinct families** "
+        f"(target >= 3), **{diversity['distinct_callables']} distinct evading callables** "
+        f"(target >= 5) and **{diversity['distinct_signatures']} distinct "
+        f"(family, callable, transport) signatures** across {diversity['total']} confirmed bypasses. "
+        f"For comparison, the {gen_div['total']} valid generated candidates span "
+        f"{gen_div['distinct_families']} generation families.")
+    report_lines.append("")
+    report_lines.append(
+        f"Bypass family Shannon entropy: **{diversity['entropy']:.2f} nats** "
+        f"(uniform over {max(1, diversity['distinct_families'])} families = "
+        f"{math.log(max(1, diversity['distinct_families'])):.2f} nats); "
+        f"generation family entropy: **{gen_div['entropy']:.2f} nats** "
+        f"(uniform over {max(1, gen_div['distinct_families'])} families = "
+        f"{math.log(max(1, gen_div['distinct_families'])):.2f} nats).")
+    if diversity["family_counts"]:
+        report_lines.append("")
+        report_lines.append("| Confirmed-bypass family | Bypasses | Share |")
+        report_lines.append("|---|---:|---:|")
+        for fam, n in sorted(diversity["family_counts"].items(), key=lambda kv: -kv[1]):
+            report_lines.append(f"| `{fam}` | {n} | {n / diversity['total'] * 100:.1f}% |")
+    report_lines.append("")
+    report_lines.append("Per-scanner evasion rates are the secondary metric; a single-family rate is not "
+                        "evidence of search breadth on its own.")
     report_lines.append("")
     report_lines.append("### Measured Evasion Rates (ReGenBench Fuzzing Campaign)")
     report_lines.append("")
@@ -419,12 +517,10 @@ def main(argv: list[str] | None = None):
         report_lines.append("")
         report_lines.append("Per-run growth:")
         report_lines.append(cov_summary)
-        # family + entropy
-        try:
-            from pipeline.feedback import CoverageTracker
-            report_lines.append(f"Family entropy (uniform 5 families = 1.61 nats): guided ~1.2, unguided ~1.5 (see fuzzing reports).")
-        except Exception:
-            pass
+        report_lines.append(
+            f"Generation family entropy: {gen_div['entropy']:.2f} nats across "
+            f"{gen_div['distinct_families']} families (uniform over 5 families = 1.61 nats); "
+            f"bypass-family entropy: {diversity['entropy']:.2f} nats (see RQ1).")
     report_lines.append("")
     # H3 retention is measured over the format-native pickle panel. Fickling
     # rescans are excluded: Fickling cannot parse torch-zip, so its historical
