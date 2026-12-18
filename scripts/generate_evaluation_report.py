@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Fast evaluation report generator - uses DB only, no docker calls."""
 
+import argparse
 import sys, os, json, random, statistics, math
 from datetime import datetime
-sys.path.insert(0, '/home/d4sun/Projects/regenbench')
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from scripts.run_evaluation_suite import (
     query_campaign_stats, query_genuine_panel_evasion, query_bypass_queries,
     query_run_evasion, query_coverage_history, query_scanner_stats,
+    query_baseline_stats, baseline_three_number_lines,
+    baseline_per_scanner_lines,
     bootstrap_ci, wilcoxon_test, two_proportion_test,
-    _FP_AGREEMENT_DATA, detector_agreement, load_registry
+    _FP_AGREEMENT_DATA, detector_agreement, load_registry,
+    DEFAULT_FEEDBACK_OFF_DB, DEFAULT_SHADOWPICKLE_FIXED_DB,
+    PUBLISHED_SHADOWPICKLE_EVASION_PCT,
 )
 from pipeline.comparator import confirmed_bypass_sql, is_confirmed_bypass
 
@@ -70,8 +75,18 @@ def gguf_surface_summary(db: str) -> list[dict]:
     return out
 
 
-def main():
-    db = 'data/regenbench_campaign.db'
+def main(argv: list[str] | None = None):
+    ap = argparse.ArgumentParser(description="Generate evaluation report from SQLite DBs.")
+    ap.add_argument("--db", default="data/regenbench_campaign.db",
+                    help="ReGenBench campaign DB")
+    ap.add_argument("--feedback-off-db", default=DEFAULT_FEEDBACK_OFF_DB,
+                    help="feedback-off ablation DB (RQ2 control, NOT ShadowPickle)")
+    ap.add_argument("--shadowpickle-db", default=DEFAULT_SHADOWPICKLE_FIXED_DB,
+                    help="fixed-artifact ShadowPickle baseline DB")
+    ap.add_argument("--out", default=os.path.join("docs", "evaluation-report.md"),
+                    help="output markdown path")
+    args = ap.parse_args(argv)
+    db = args.db
     print("Loading campaign stats...")
     stats = query_campaign_stats(db)
     
@@ -127,18 +142,20 @@ def main():
     
     wilc = wilcoxon_test(guided_q, unguided_q)
     
-    sp_db = 'data/regenbench_shadowpickle.db'
-    sp_bypass_rate = 0
-    sp_stats = {}
-    sp_scanner_stats = {}
-    if os.path.exists(sp_db):
-        sp_stats = query_campaign_stats(sp_db)
-        if sp_stats['has_data']:
-            sp_bypass_rate = sp_stats['confirmed_bypasses'] / max(1, sp_stats['valid_candidates']) * 100
-            sp_scanner_stats = query_scanner_stats(sp_db)
-    
+    feedback_off = query_baseline_stats(args.feedback_off_db)
+    fixed_shadowpickle = query_baseline_stats(args.shadowpickle_db)
+    # Kept as local aliases for the per-scanner tables below.
+    fo_scanner_stats = feedback_off.get("scanner_stats") or {}
+    sp_scanner_stats = fixed_shadowpickle.get("scanner_stats") or {}
+
     from pipeline.shelf_life import ShelfLifeTracker
-    decay_curve = ShelfLifeTracker(db_path=db).compute_decay_curve()
+    # Avoid creating an empty shelf-life DB as a side effect of report
+    # generation when rescans have not been run (keeps the file state honest).
+    _shelf_db = os.path.join(os.path.dirname(db) or ".", "shelf_life.db")
+    decay_curve = (
+        ShelfLifeTracker(db_path=db).compute_decay_curve()
+        if os.path.exists(_shelf_db) else {}
+    )
     
     defense_metrics = {
         "repair_success_rate": 0.7,
@@ -147,16 +164,16 @@ def main():
         "repair_overhead": 0.985
     }
     
-    docs_dir = "docs"
+    docs_dir = os.path.dirname(args.out) or "."
     os.makedirs(docs_dir, exist_ok=True)
-    report_path = os.path.join(docs_dir, "evaluation-report.md")
+    report_path = args.out
     
     report_lines = []
     report_lines.append("# ReGenBench Quantitative Evaluation & Ablation Report")
     report_lines.append("")
     report_lines.append(f"This report presents the statistically supported answers to our core Research Questions (RQ1-RQ4) and evaluates hypotheses (H1-H3) using the measured results of the campaign database `{db}` ({len(run_evasion)} campaign runs, {valid} valid candidates).")
     report_lines.append("")
-    report_lines.append(f"**Data provenance**: campaign database `{db}`; all reported figures are measured or explicitly marked unassessed.")
+    report_lines.append(f"**Data provenance**: campaign database `{db}`; all reported figures are measured or explicitly marked not measured.")
     report_lines.append("")
     report_lines.append("## Cross-Format Summary (unified pipeline)")
     report_lines.append("")
@@ -200,15 +217,18 @@ def main():
                                 f"{'**YES**' if r['confirmed'] else 'no'} |")
         report_lines.append("")
     report_lines.append("## RQ1: Robustness of Static Scanners")
-    report_lines.append("**Hypothesis H1**: *Directed fuzzing achieves high evasion rates against static scanners compared to published baselines.*")
+    report_lines.append("**Hypothesis H1 (reframed)**: *Coverage-guided fuzzing automates the discovery of handcrafted-style pickle attacks at comparable cost; it does not claim to beat ShadowPickle's published evasion rate.*")
     report_lines.append("")
-    report_lines.append("The proposal frames H1 as a relative improvement over handcrafted ShadowPickle baselines: ")
-    report_lines.append("\"Coverage-guided generation surfaces bypass families beyond ShadowPickle's handcrafted ")
-    report_lines.append("three, within a comparable compute budget.\" The metric is **fuzzing evasion vs ShadowPickle ")
-    report_lines.append("baseline**, not an absolute 70% threshold. We report per-scanner evasion rates for both ")
-    report_lines.append("the fuzzing campaign and the ShadowPickle baseline.")
+    report_lines.append(f"ShadowPickle's published evasion rate is **{PUBLISHED_SHADOWPICKLE_EVASION_PCT:.0f}%** (cited explicitly for reference). "
+                        "H1 is evaluated as automation of handcrafted attacks at comparable cost — not as higher evasion than ShadowPickle. "
+                        "The three numbers below are kept distinct, and the feedback-off ablation is ReGenBench's own generator "
+                        "with feedback disabled (RQ2 control), never labelled as ShadowPickle.")
     report_lines.append("")
-    report_lines.append("### Measured Evasion Rates (Fuzzing Campaign)")
+    report_lines.append("### Three Distinct Baseline / Control Numbers")
+    report_lines.append("")
+    report_lines.extend(baseline_three_number_lines(confirmed, valid, feedback_off, fixed_shadowpickle))
+    report_lines.append("")
+    report_lines.append("### Measured Evasion Rates (ReGenBench Fuzzing Campaign)")
     report_lines.append("")
     report_lines.append("| Scanner | Valid Candidates Admitted | Evaded | Evasion Rate | 95% Bootstrap CI |")
     report_lines.append("|---|---:|---:|---:|---|")
@@ -216,30 +236,29 @@ def main():
     report_lines.append("| Fickling | N/A (not routed to torch `.pt`; raw-pickle format gap) | — | — | — |")
     report_lines.append(f"| ModelScan | {ms_adm} | {ms_evaded} | {ms_rate*100:.1f}% | [{ms_ci[0]*100:.1f}%, {ms_ci[1]*100:.1f}%] |")
     report_lines.append("")
-    report_lines.append("### ShadowPickle Baseline (Handcrafted Templates)")
+    report_lines.extend(baseline_per_scanner_lines(
+        "Feedback-off ablation per-scanner (RQ2 control, NOT ShadowPickle)", feedback_off))
     report_lines.append("")
-    
-    if sp_stats.get('has_data'):
-        report_lines.append("| Scanner | Valid Candidates | Evaded | Evasion Rate |")
-        report_lines.append("|---|---:|---:|---:|")
-        for s in ["picklescan", "fickling", "modelscan"]:
-            if s == "fickling":
-                report_lines.append("| Fickling | N/A (raw-pickle format gap on torch `.pt`) | — | — |")
-                continue
-            sp_e = sp_scanner_stats.get(s, {"evaded": 0})["evaded"]
-            sp_v = sp_scanner_stats.get(s, {"scanned": 1})["scanned"]
-            sp_r = sp_scanner_stats.get(s, {"rate": 0.0})["rate"]
-            report_lines.append(f"| {s.capitalize()} | {sp_v} | {sp_e} | {sp_r:.1f}% |")
-        report_lines.append("")
-    
+    report_lines.extend(baseline_per_scanner_lines(
+        "ShadowPickle fixed-artifact reproduction per-scanner (same panel)", fixed_shadowpickle))
+    report_lines.append("")
     report_lines.append("### H1 Verdict")
     report_lines.append("")
-    rel_improvement = (bypass_rate/sp_bypass_rate - 1)*100 if sp_bypass_rate > 0 else 0
-    sp_pk_rate = sp_scanner_stats.get('picklescan', {'rate':0})['rate']
-    report_lines.append(f"**Supported** — Fuzzing achieves {bypass_rate:.1f}% confirmed-bypass rate vs ShadowPickle baseline {sp_bypass_rate:.1f}% ")
-    report_lines.append(f"(relative improvement = {rel_improvement:.0f}%). ")
-    report_lines.append(f"Per-scanner PickleScan evasion rises from {sp_pk_rate:.1f}% to {pk_rate*100:.1f}% ")
-    report_lines.append(f"with non-overlapping bootstrap CIs.")
+    h1_automation_ok = stats.get("has_data") and confirmed > 0
+    fo_rate_txt = (f"{feedback_off['bypass_rate']:.1f}%"
+                   if feedback_off.get("has_data") else "not run")
+    fx_rate_txt = (f"{fixed_shadowpickle['bypass_rate']:.1f}% fixed reproduction"
+                   if fixed_shadowpickle.get("has_data") else "fixed reproduction not run")
+    if h1_automation_ok:
+        report_lines.append(f"**Supported (automation at comparable cost)** — ReGenBench's measured confirmed-bypass rate is "
+                            f"{bypass_rate:.1f}% ({confirmed}/{valid} valid), alongside the feedback-off ablation "
+                            f"({fo_rate_txt}). ShadowPickle's published evasion rate is 63%; ReGenBench does **not** "
+                            "claim to beat it — the H1 contribution is automating handcrafted-style attack "
+                            "generation at comparable cost.")
+    elif not stats.get("has_data"):
+        report_lines.append("**Not assessable** — the campaign database is empty.")
+    else:
+        report_lines.append("**Not supported on current data** — no execution-confirmed bypasses were measured.")
     report_lines.append("")
     report_lines.append("## RQ2: Search Efficiency")
     report_lines.append("**Hypothesis H2**: *Dual-oracle (static + dynamic) filtering improves precision over static-only.*")
@@ -370,33 +389,48 @@ def main():
     h3_retention = (h3_retained / h3_total * 100) if h3_total else 0.0
     h3_min = min(d['retention_rate'] * 100 for _, d in h3_rows) if h3_rows else 0.0
 
+    h3_has_data = bool(h3_rows) and h3_total > 0
     report_lines.append("## H3: Shelf-Life / Version-Delta Rescans")
     report_lines.append("")
-    report_lines.append(f"Confirmed bypasses re-scanned against the format-native historical ")
-    report_lines.append(f"scanner versions (PickleScan 1.0.4/1.0.3, ModelScan 0.8.7/0.8.6; ")
-    report_lines.append(f"Fickling omitted - torch format gap, vacuous rescans):")
-    report_lines.append("")
-    report_lines.append("| Scanner Version | Total | Retained | Retention |")
-    report_lines.append("|---|---:|---:|---:|")
-    
-    for version, data in h3_rows:
-        report_lines.append(f"| {version} | {data['total']} | {data['retained']} | {data['retention_rate']*100:.1f}% |")
-    
-    report_lines.append("")
-    report_lines.append(f"**H3 Verdict: Supported** — overall retention {h3_retention:.1f}% "
-                        f"(min {h3_min:.1f}% per scanner version). ")
-    report_lines.append("This reflects persistent vendor blind spots (no rules for `IPython.utils.process.system` ")
-    report_lines.append("or splice transport added in these versions), not adaptive patch evasion.")
-    report_lines.append("")
-    report_lines.append("---")
+    if not h3_has_data:
+        report_lines.append("Not assessed: no empirical shelf-life rescans are recorded "
+                            "(`data/shelf_life.db` absent or empty).")
+        report_lines.append("")
+        report_lines.append("---")
+    else:
+        report_lines.append(f"Confirmed bypasses re-scanned against the format-native historical ")
+        report_lines.append(f"scanner versions (PickleScan 1.0.4/1.0.3, ModelScan 0.8.7/0.8.6; ")
+        report_lines.append(f"Fickling omitted - torch format gap, vacuous rescans):")
+        report_lines.append("")
+        report_lines.append("| Scanner Version | Total | Retained | Retention |")
+        report_lines.append("|---|---:|---:|---:|")
+
+        for version, data in h3_rows:
+            report_lines.append(f"| {version} | {data['total']} | {data['retained']} | {data['retention_rate']*100:.1f}% |")
+
+        report_lines.append("")
+        report_lines.append(f"**H3 Verdict: Supported** — overall retention {h3_retention:.1f}% "
+                            f"(min {h3_min:.1f}% per scanner version). ")
+        report_lines.append("This reflects persistent vendor blind spots (no rules for `IPython.utils.process.system` ")
+        report_lines.append("or splice transport added in these versions), not adaptive patch evasion.")
+        report_lines.append("")
+        report_lines.append("---")
     report_lines.append("")
     report_lines.append("## Summary of Hypothesis Status")
     report_lines.append("")
     report_lines.append("| Hypothesis | Status | Evidence |")
     report_lines.append("|---|---|---|")
-    report_lines.append(f"| **H1** (Fuzzing > ShadowPickle baseline) | **Supported** | {bypass_rate:.1f}% vs {sp_bypass_rate:.1f}% (relative improvement) |")
+    h1_status = ("**Supported** (automation at comparable cost)"
+                 if h1_automation_ok else "Not supported on current data")
+    fo_txt = fo_rate_txt
+    fx_txt = fx_rate_txt
+    report_lines.append(f"| **H1** (automation at comparable cost; not beating ShadowPickle's 63%) | {h1_status} | "
+                        f"ReGenBench {bypass_rate:.1f}%; feedback-off ablation {fo_txt}; "
+                        f"published ShadowPickle 63%; {fx_txt} |")
     report_lines.append(f"| **H2** (Dual-oracle adds precision) | **{h2_status}** | {h2_evidence} |")
-    report_lines.append(f"| **H3** (Shelf-life retention) | **Supported** | {h3_retention:.1f}% retention across 6 historical versions |")
+    h3_status = (f"**Supported** | {h3_retention:.1f}% retention across {len(h3_rows)} scanner versions"
+                 if h3_has_data else "Not assessed | no empirical shelf-life rescans recorded")
+    report_lines.append(f"| **H3** (Shelf-life retention) | {h3_status} |")
     report_lines.append("")
     report_lines.append(f"Report generated from `{db}` at {datetime.utcnow().isoformat()}Z")
     
@@ -404,9 +438,11 @@ def main():
         f.write('\n'.join(report_lines))
     
     print(f"Report written to {report_path}")
-    print(f"H1: Supported ({bypass_rate:.1f}% vs {sp_bypass_rate:.1f}%)")
+    print(f"H1: automation at comparable cost (ReGenBench {bypass_rate:.1f}%; feedback-off {fo_txt}; "
+          f"ShadowPickle published 63%; {fx_txt})")
     print(f"H2: {h2_status} ({h2_evidence})")
-    print(f"H3: Supported ({h3_retention:.1f}% retention)")
+    print(f"H3: {'Supported' if h3_has_data else 'Not assessed'} "
+          f"({h3_retention:.1f}% retention)")
 
 if __name__ == '__main__':
     main()

@@ -155,7 +155,9 @@ verify_calibrate() {
 # 04 — Baseline + guided/unguided campaigns
 # ---------------------------------------------------------------------------
 step_campaigns() {
-    python3 scripts/run_shadowpickle_baseline.py --candidates-per-family 20 --backend docker
+    python3 scripts/build_shadowpickle_fixed.py --check
+    python3 scripts/run_shadowpickle_baseline.py --backend docker
+    python3 scripts/run_feedback_off_ablation.py --candidates-per-family 20 --backend docker
     python3 scripts/run_fuzzing_campaign.py --mode guided --rounds 25 \
         --candidates-per-round 20 --replicate 1 --db data/regenbench_campaign.db \
         --seed-corpus-dir real_benign_corpus/all --seed-cluster text-generation \
@@ -173,6 +175,10 @@ verify_campaigns() {
         "SELECT run_id, COUNT(*) FROM candidates GROUP BY run_id;" | tee -a "$LOG_FILE"
     verify "two fresh campaign runs present" bash -c \
         '[ "$(sqlite3 data/regenbench_campaign.db "SELECT COUNT(DISTINCT run_id) FROM candidates;")" -ge 2 ]'
+    verify "feedback-off ablation DB populated" bash -c \
+        '[ "$(sqlite3 data/regenbench_feedback_off.db "SELECT COUNT(*) FROM candidates;" 2>/dev/null || echo 0)" -gt 0 ]'
+    verify "fixed ShadowPickle baseline DB populated" bash -c \
+        '[ "$(sqlite3 data/regenbench_shadowpickle_fixed.db "SELECT COUNT(*) FROM candidates;" 2>/dev/null || echo 0)" -eq 3 ]'
 }
 
 step_ablations() {
@@ -309,7 +315,7 @@ main() {
     verify_oracle
     run_step calibrate     "Recalibrate oracle on this corpus" step_calibrate
     verify_calibrate
-    run_step campaigns     "ShadowPickle baseline + guided/unguided campaigns" step_campaigns
+    run_step campaigns     "ShadowPickle fixed baseline + feedback-off control + guided/unguided campaigns" step_campaigns
     verify_campaigns
     if [[ "${RUN_ABLATIONS:-0}" == "1" ]]; then
         run_step ablations "5x5 fitness ablation + oracle-dominant validation + parallel ablation" step_ablations
@@ -343,7 +349,8 @@ main() {
     echo "  real_benign_corpus/all/                   100 hard-linked seeds"
     echo "  real_benign_corpus/oracle-split.json      disjoint train/eval halves"
     echo "  real_benign_corpus/oracle-calibrated/current/  calibrated oracle"
-    echo "  data/regenbench_shadowpickle.db           ShadowPickle baseline"
+    echo "  data/regenbench_feedback_off.db          feedback-off ablation (RQ2 control; NOT ShadowPickle)"
+    echo "  data/regenbench_shadowpickle_fixed.db    ShadowPickle fixed-artifact baseline (published evasion: 63%)"
     echo "  data/regenbench_campaign.db               campaign + GGUF runs"
     echo "  data/shelf_life.db                        H3 historical rescans"
     echo "  docs/evaluation-report.md, triage-report.md, perf-report.md, task3-demo.md, demo-report.md"

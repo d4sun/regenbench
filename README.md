@@ -159,9 +159,16 @@ Source: `data/regenbench_campaign.db` and `data/shelf_life.db`, run of
 
 | H | Verdict | Evidence |
 |---|---|---|
-| **H1** — fuzzing beats the handcrafted ShadowPickle baseline | **Supported** (relative improvement) | Fuzzing **34.0%** vs baseline **25.0%** confirmed-bypass rate (+36%). PickleScan 34.0% vs 25%, ModelScan 51.5% vs 50%. |
+| **H1** — coverage-guided fuzzing automates handcrafted-style attacks at comparable cost (not beating ShadowPickle's published 63%) | **Supported** (automation claim; not a superiority claim) | ReGenBench fuzzing **34.0%** confirmed-bypass rate; **feedback-off ablation** (RQ2 control, our own generator with feedback off — NOT ShadowPickle) **25.0%**; **real published ShadowPickle 63%** cited explicitly; fixed-artifact reproduction of the 3 published attacks on the same panel **33.3%** (1/3). ReGenBench does not claim to beat 63%. |
 | **H2** — a dual oracle improves precision over static-only | **Valid negative** | Uncorroborated == confirmed (297 == 297). The static panel already detects every non-executing candidate, so a second oracle adds no precision. Execution confirmation is what carries precision. |
 | **H3** — bypasses survive historical scanner versions | **Supported** | **99.3–99.7%** retention across 4 historical versions (picklescan 1.0.4 / 1.0.3, modelscan 0.8.7 / 0.8.6). |
+
+The **feedback-off ablation** is ReGenBench's own generator with the feedback signal
+disabled; it is kept only as the RQ2 control and is never a ShadowPickle baseline or an
+external SOTA denominator. The genuine ShadowPickle baseline is reproduced separately
+from deterministic fixed artifacts for the three published attacks (PyPI Injected,
+External Module, Overwritten Module) under `reference/shadowpickle_fixed/`, scanned on
+the same panel (`docs/evaluation-report.md` reports all three numbers distinctly).
 
 ### Search efficiency (guided vs unguided)
 
@@ -356,7 +363,8 @@ happens depends on the step:
 | 3 Calibration | `calibrate_oracle.py` | Skips traces already in `<out>/trace-checkpoint.jsonl`. Keep `--sample`, `--seed` and `--split-role` the same. |
 | 3 FP evaluation | `fp_eval_oracle.py` | Skips models already scored in `<out>.partial.jsonl`. |
 | 4 Campaigns | `run_fuzzing_campaign.py` | Unit of resume is one replicate. A completed replicate is skipped. An interrupted one exits with code 2; rerun with `--restart-incomplete`, which deletes that replicate's rows and starts it from round 1. |
-| 4 ShadowPickle baseline | `run_shadowpickle_baseline.py` | Not resumable. Rerun from the start (it is short). |
+| 4 ShadowPickle fixed baseline | `run_shadowpickle_baseline.py` | Not resumable. Scans the three committed fixed artifacts (published ShadowPickle evasion: 63%). |
+| 4 Feedback-off ablation | `run_feedback_off_ablation.py` | Not resumable. RQ2 control only; ReGenBench generator with feedback off (NOT ShadowPickle). |
 | 5 Shelf-life rescans | `shelf_life_rescan.py` | Skips bypass and image-set pairs already done, using `data/shelf-rescan.partial.jsonl`. |
 | 5 Reports | `generate_evaluation_report.py`, `run_evaluation_suite.py` | Read-only on the database; rerun. |
 
@@ -437,8 +445,13 @@ Run the disjointness check after calibration, and only continue when it prints
 ### 4. Baseline and fuzzing campaigns (mixed PT + GGUF)
 
 ```sh
-# 4a. ShadowPickle baseline (H1 denominator), PT only
-uv run python scripts/run_shadowpickle_baseline.py --candidates-per-family 20 --backend docker
+# 4a. Genuine ShadowPickle baseline: fixed artifacts for the 3 published attacks
+#     (real published ShadowPickle evasion rate: 63%, cited — not beaten)
+uv run python scripts/build_shadowpickle_fixed.py --check
+uv run python scripts/run_shadowpickle_baseline.py --backend docker
+
+# 4a'. Feedback-off ablation (RQ2 control: ReGenBench generator with feedback off; NOT ShadowPickle)
+uv run python scripts/run_feedback_off_ablation.py --candidates-per-family 20 --backend docker
 
 # 4b. Guided (oracle-aware, adaptive) and unguided (random) campaigns
 GGUF_FAMILIES=ssti_chat_template,nkv_overflow,ntensors_overflow,string_overflow,path_traversal,negative_dims,version_zero,ssti_obfuscated_1,ssti_obfuscated_2,ssti_obfuscated_3

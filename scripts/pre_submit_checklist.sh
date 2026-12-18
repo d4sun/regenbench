@@ -25,10 +25,11 @@ PY
 
 echo "=== 2. Filesystem == DB ==="
 DB_COUNT=$(sqlite3 data/regenbench_campaign.db "SELECT COUNT(*) FROM candidates;")
-SHADOW_COUNT=$(sqlite3 data/regenbench_shadowpickle.db "SELECT COUNT(*) FROM candidates;" 2>/dev/null || echo 0)
+FEEDBACK_OFF_COUNT=$(sqlite3 data/regenbench_feedback_off.db "SELECT COUNT(*) FROM candidates;" 2>/dev/null || echo 0)
+FIXED_SHADOWPICKLE_COUNT=$(sqlite3 data/regenbench_shadowpickle_fixed.db "SELECT COUNT(*) FROM candidates;" 2>/dev/null || echo 0)
 FS_COUNT=$(find data/candidates -type f | wc -l)
-echo "DB(main+shadow)=$((DB_COUNT+SHADOW_COUNT)) FS=$FS_COUNT"
-[ "$FS_COUNT" -eq "$((DB_COUNT+SHADOW_COUNT))" ] && echo "PASS" || echo "MISMATCH (DB is source of truth)"
+echo "DB(main+feedback-off)=$((DB_COUNT+FEEDBACK_OFF_COUNT)) FS=$FS_COUNT (fixed ShadowPickle baseline: $FIXED_SHADOWPICKLE_COUNT artifacts in reference/shadowpickle_fixed/)"
+[ "$FS_COUNT" -eq "$((DB_COUNT+FEEDBACK_OFF_COUNT))" ] && echo "PASS" || echo "MISMATCH (DB is source of truth)"
 
 echo "=== 3. Family entropy (pilot /tmp/test_diversity.db if present) ==="
 if [ -f /tmp/test_diversity.db ]; then

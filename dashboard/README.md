@@ -65,7 +65,8 @@ No backend server, no WebSocket infrastructure, no database. Just a web UI that 
 | Setup | Oracle Validation | Score models with DynaHug |
 | Setup | Calibrate Oracle | Recalibrate on train split |
 | Setup | Organize Corpus | Structure crawled corpus |
-| Campaign | ShadowPickle Baseline | Baseline replication |
+| Campaign | ShadowPickle Fixed Baseline | Fixed-artifact reproduction of 3 published attacks (published evasion: 63%) |
+| Campaign | Feedback-off Ablation | RQ2 control: ReGenBench generator with feedback disabled (NOT ShadowPickle) |
 | Campaign | Fuzzing Campaign | Guided/unguided fuzzing |
 | Campaign | Pilot Campaign | Quick 2-round pilot |
 | Evaluation | Evaluation Suite | RQ1-RQ4, H1-H3 |

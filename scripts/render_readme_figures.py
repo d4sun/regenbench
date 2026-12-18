@@ -117,11 +117,11 @@ def results() -> str:
         ("Unguided (random)", 18.5, GREY, "74 of 401 valid candidates"),
         ("Guided (oracle-aware)", 47.1, GREEN, "223 of 473 valid candidates"),
     ], subtitle="Single replicate per arm, 2026-08-31. Fisher p ≈ 0.")
-    g2, y2 = bar_group(30, y + 30, "Per-scanner evasion vs baseline", [
-        ("ShadowPickle baseline (overall)", 25.0, GREY, "20 of 80 confirmed bypasses"),
+    g2, y2 = bar_group(30, y + 30, "Distinct baseline / control numbers (not a superiority claim)", [
+        ("Feedback-off ablation (RQ2 control)", 25.0, GREY, "20 of 80 valid; ReGenBench generator with feedback off — NOT ShadowPickle"),
         ("ReGenBench, PickleScan", 34.0, BLUE, "297 of 874 valid candidates"),
-        ("ReGenBench, ModelScan", 51.5, BLUE, "450 of 874 (baseline ModelScan: 50%)"),
-    ], subtitle="Baseline is the overall confirmed-bypass rate; the bars are per-scanner evasion rates.")
+        ("ReGenBench, ModelScan", 51.5, BLUE, "450 of 874"),
+    ], subtitle="Real published ShadowPickle evasion rate: 63% (cited explicitly; not beaten by ReGenBench). Fixed-artifact reproduction: 33.3% (1/3, same panel).")
     g3, y3 = bar_group(30, y2 + 30, "H3 shelf-life: bypass retention on historical versions", [
         ("picklescan 1.0.4", 99.3, GREEN, "298 of 300 retained"),
         ("picklescan 1.0.3", 99.3, GREEN, "298 of 300 retained"),
