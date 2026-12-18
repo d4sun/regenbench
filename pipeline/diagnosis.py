@@ -126,13 +126,19 @@ def best_positive_path(tree: Any, feature_names_: list[str], min_samples: int = 
         left, right = tree.children_left[node], tree.children_right[node]
         if left == right:  # leaf (sklearn uses -1 for both)
             counts = [float(c) for c in tree.value[node][0]]
-            total = sum(counts)
+            value_total = sum(counts)
             pos = counts[POSITIVE] if len(counts) > POSITIVE else 0.0
-            if total < min_samples or total == 0:
+            # sklearn >= 1.3 stores class *proportions* in tree_.value, so the
+            # sample count must come from n_node_samples; hand-built stubs may
+            # still store raw counts (then sum(counts) is the support).
+            n_samples = getattr(tree, "n_node_samples", None)
+            support = (int(round(float(n_samples[node]))) if n_samples is not None
+                       else int(round(value_total)))
+            purity = pos / value_total if value_total > 0 else 0.0
+            if support < min_samples or support == 0:
                 continue
-            purity = pos / total
-            if purity >= min_purity and (purity, pos) > (best[1], best[2]):
-                best = (path, purity, int(pos))
+            if purity >= min_purity and (purity, support) > (best[1], best[2]):
+                best = (path, purity, support)
             continue
         name = feature_names_[tree.feature[node]]
         stack.append((left, path + [f"!{name}"]))    # feature <= threshold: absent
