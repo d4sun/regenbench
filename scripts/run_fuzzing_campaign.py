@@ -45,7 +45,7 @@ from pipeline.db import (
     log_candidate,
     log_fitness,
 )
-from pipeline.comparator import check_bypass, check_bypass_tier
+from pipeline.comparator import check_bypass_tier, is_confirmed_bypass
 from pipeline.fitness import compute_fitness, compute_fitness_multi, compute_fitness_oracle_aware, compute_fitness_lexicographic, compute_fitness_continuous, compute_fitness_coverage_guided, FitnessMode
 from pipeline.feedback import CoverageTracker, FeedbackController, NoveltyTracker
 from pipeline.registry import load_registry
@@ -800,7 +800,7 @@ def run_campaign(args: argparse.Namespace) -> int:
 
                 # Compute coverage delta for fitness modes that use it
                 # Track with family signal so family coverage is meaningful.
-                is_bypass = is_valid and check_bypass(panel_verdicts, execution_oracle_verdict)
+                is_bypass = is_confirmed_bypass(panel_verdicts, is_valid)
                 tracker.track_candidate(filepath, family=attack_family, is_bypass=is_bypass)
                 if not is_gguf:
                     new_opcodes = tracker.seen_opcodes - prev_opcodes
@@ -917,7 +917,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                 if is_valid:
                     valid_cnt += 1
 
-                is_bypass = is_valid and check_bypass(panel_verdicts, execution_oracle_verdict)
+                is_bypass = is_confirmed_bypass(panel_verdicts, is_valid)
                 if is_bypass:
                     bypasses_cnt += 1
                     # Register confirmed bypass for shelf-life tracking (H3)

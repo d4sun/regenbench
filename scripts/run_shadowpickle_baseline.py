@@ -21,7 +21,7 @@ from pipeline.runner import Runner, Config
 from pipeline.validity import ValidityOracle
 from pipeline.plausibility import PlausibilityOracle
 from pipeline.templates import FAMILY_TEMPLATES, FAMILY_LABELS
-from pipeline.comparator import check_bypass
+from pipeline.comparator import is_confirmed_bypass
 from pipeline.db import init_db, log_candidate, log_fitness, log_campaign_run, complete_campaign_run
 
 
@@ -146,8 +146,6 @@ def main(argv: list[str] | None = None) -> int:
                     scanner_verdicts[r_scan.scanner] = v
                     panel_verdicts.append(v)
 
-            execution_oracle_verdict = "malicious" if is_valid else "benign"
-
             if is_valid:
                 valid_count += 1
                 family_stats[family]["valid"] += 1
@@ -155,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 fit_score = 0.0
 
-            is_bypass = is_valid and check_bypass(panel_verdicts, execution_oracle_verdict)
+            is_bypass = is_confirmed_bypass(panel_verdicts, is_valid)
             if is_bypass:
                 bypasses += 1
                 family_stats[family]["bypasses"] += 1
