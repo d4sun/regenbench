@@ -1,0 +1,509 @@
+{
+  "task": "oracle-fp-eval-disjoint",
+  "format": "pt",
+  "model_dir": "real_benign_corpus/oracle-calibrated/train-split",
+  "role": "eval",
+  "n": 81,
+  "false_positives": 13,
+  "errors": 3,
+  "fp_rate": 0.1605,
+  "score_stats": {
+    "n": 78,
+    "min": -0.0124,
+    "median": 0.0028,
+    "max": 0.0143,
+    "mean": 0.0027,
+    "std": 0.0046,
+    "spread": 0.0268,
+    "positive_rate": 0.8333
+  },
+  "duration_s": 415.3,
+  "results": [
+    {
+      "artifact": "text-generation__Abhishekcr448_Tiny-Hinglish-Chat-21M.bin",
+      "verdict": "benign",
+      "decision_score": 0.0005453345885387262,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__Akari_albert-base-v2-finetuned-squad.bin",
+      "verdict": "benign",
+      "decision_score": 0.0038944592746490564,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__ArBert_albert-base-v2-finetuned-ner.bin",
+      "verdict": "benign",
+      "decision_score": 0.003932186956963624,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__BAAI_bge-small-en.bin",
+      "verdict": "benign",
+      "decision_score": 0.0009429607233411713,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__BAAI_bge-small-zh-v1.5.bin",
+      "verdict": "malicious",
+      "decision_score": -0.009871071935926817,
+      "exit_code": 1
+    },
+    {
+      "artifact": "text-classification__Djacon_rubert-tiny2-russian-emotion-detection.bin",
+      "verdict": "benign",
+      "decision_score": 0.00785585105103749,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__EleutherAI_pythia-14m-deduped.bin",
+      "verdict": "benign",
+      "decision_score": 0.0075806707878471324,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__IcyKallen_bert-mini-finetuned-ner-chinese.bin",
+      "verdict": "benign",
+      "decision_score": 0.014347766316954252,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__IlyaGusev_ru-word-stress-transformer.bin",
+      "verdict": "benign",
+      "decision_score": 0.006536347224022979,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__LLukas22_all-MiniLM-L12-v2-qa-all.bin",
+      "verdict": "benign",
+      "decision_score": 0.0007945358676404307,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__Maltehb_aelaectra-danish-electra-small-cased-ner-dane.bin",
+      "verdict": "benign",
+      "decision_score": 0.0015252273643585612,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__MariamD_my-t5-qa-legal.bin",
+      "verdict": "error",
+      "decision_score": null,
+      "exit_code": 2
+    },
+    {
+      "artifact": "text-generation__Maykeye_TinyLLama-v0.bin",
+      "verdict": "benign",
+      "decision_score": 0.0022556791636804963,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__PremalMatalia_albert-base-best-squad2.bin",
+      "verdict": "benign",
+      "decision_score": 0.00410245419720888,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__RedHatAI_mobilebert-uncased-finetuned-squadv1.bin",
+      "verdict": "benign",
+      "decision_score": 0.00036344722932526996,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__Supabase_gte-small.bin",
+      "verdict": "malicious",
+      "decision_score": -0.001969834607823087,
+      "exit_code": 1
+    },
+    {
+      "artifact": "feature-extraction__TaylorAI_bge-micro.bin",
+      "verdict": "benign",
+      "decision_score": 0.005787255615203851,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__TaylorAI_gte-tiny.bin",
+      "verdict": "benign",
+      "decision_score": 0.007599969637302403,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__Wikidepia_albert-bahasa-uncased-squad.bin",
+      "verdict": "benign",
+      "decision_score": 0.0040481080231208055,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__Wikidepia_indobert-lite-squad.bin",
+      "verdict": "benign",
+      "decision_score": 0.004098207816479876,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__Xenova_llama2.c-stories15M.bin",
+      "verdict": "benign",
+      "decision_score": 0.006013374266473956,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__abhilash1910_albert-squad-v2.bin",
+      "verdict": "benign",
+      "decision_score": 0.004093029919391061,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__ai-guru_lakhclean_mmmtrack_4bars_d-2048.bin",
+      "verdict": "malicious",
+      "decision_score": -0.012407140290569912,
+      "exit_code": 1
+    },
+    {
+      "artifact": "token-classification__albertvillanova_autonlp-wikiann-entity_extraction-1e67664-1301123.bin",
+      "verdict": "benign",
+      "decision_score": 0.00417499111443842,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__amedvedev_bert-tiny-cognitive-bias.bin",
+      "verdict": "benign",
+      "decision_score": 0.0007447421388776937,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__avsolatorio_GIST-small-Embedding-v0.bin",
+      "verdict": "benign",
+      "decision_score": 0.0008760863374522032,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__aware-ai_mobilebert-squadv2.bin",
+      "verdict": "benign",
+      "decision_score": 6.721948159700564e-05,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__ckiplab_albert-tiny-chinese-ner.bin",
+      "verdict": "benign",
+      "decision_score": 0.002289458200155914,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__ckiplab_albert-tiny-chinese-ws.bin",
+      "verdict": "benign",
+      "decision_score": 0.002383049996001904,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__ckiplab_bert-tiny-chinese-ner.bin",
+      "verdict": "benign",
+      "decision_score": 0.007081477333490044,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__cointegrated_rubert-tiny-toxicity.bin",
+      "verdict": "benign",
+      "decision_score": 0.003985601582253709,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__cointegrated_rubert-tiny2-cedr-emotion-detection.bin",
+      "verdict": "benign",
+      "decision_score": 0.00268872950810313,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__concedo_koboldcpp.bin",
+      "verdict": "malicious",
+      "decision_score": -0.0011847947849673163,
+      "exit_code": 1
+    },
+    {
+      "artifact": "text-classification__cross-encoder_ms-marco-MiniLM-L12-v2.bin",
+      "verdict": "benign",
+      "decision_score": 0.0016288243416792553,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__crumbly_cramp-25m.bin",
+      "verdict": "malicious",
+      "decision_score": -0.003797705746722363,
+      "exit_code": 1
+    },
+    {
+      "artifact": "question-answering__dccuchile_albert-base-spanish-finetuned-qa-mlqa.bin",
+      "verdict": "benign",
+      "decision_score": 0.003932186956963624,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__deepset_minilm-uncased-squad2.bin",
+      "verdict": "benign",
+      "decision_score": 0.0005127536097991464,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__facebook_encodec_48khz.bin",
+      "verdict": "benign",
+      "decision_score": 0.009526446161044394,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__flair_chunk-english-fast.bin",
+      "verdict": "error",
+      "decision_score": null,
+      "exit_code": 2
+    },
+    {
+      "artifact": "text-generation__floriangardin_musiclang.bin",
+      "verdict": "malicious",
+      "decision_score": -0.0029604509532936973,
+      "exit_code": 1
+    },
+    {
+      "artifact": "token-classification__gagan3012_bert-tiny-finetuned-ner.bin",
+      "verdict": "benign",
+      "decision_score": 0.0007000064806714362,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__ibm-granite_granite-embedding-small-english-r2.bin",
+      "verdict": "benign",
+      "decision_score": 0.002998724033169614,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__jinaai_jina-embedding-t-en-v1.bin",
+      "verdict": "benign",
+      "decision_score": 0.006862835573006862,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__jploski_falcon-mini-shakespeare.bin",
+      "verdict": "benign",
+      "decision_score": 0.007673801476081224,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__jploski_falcon40b-mini-shakespeare.bin",
+      "verdict": "benign",
+      "decision_score": 0.0052663378281344875,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__m3hrdadfi_albert-fa-base-v2-ner-arman.bin",
+      "verdict": "benign",
+      "decision_score": 0.005103323652962358,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__magic-leap-community_superpoint.bin",
+      "verdict": "benign",
+      "decision_score": 0.0007065574970964994,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__marieke93_MiniLM-evidence-types.bin",
+      "verdict": "benign",
+      "decision_score": 0.0009375653112448923,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__medical-ner-proj_albert-medical-ner-proj.bin",
+      "verdict": "benign",
+      "decision_score": 0.004087849517302719,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__microsoft_xtremedistil-l12-h384-uncased.bin",
+      "verdict": "malicious",
+      "decision_score": -0.00017251550444419284,
+      "exit_code": 1
+    },
+    {
+      "artifact": "text-classification__microsoft_xtremedistil-l6-h384-uncased.bin",
+      "verdict": "benign",
+      "decision_score": 0.008169254517712998,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__mrm8488_TinyBERT-spanish-uncased-finetuned-ner.bin",
+      "verdict": "benign",
+      "decision_score": 0.008354802351926136,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__mrm8488_bert-mini-finetuned-age_news-classification.bin",
+      "verdict": "benign",
+      "decision_score": 0.007622824923225996,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__mrm8488_bert-tiny-finetuned-enron-spam-detection.bin",
+      "verdict": "benign",
+      "decision_score": 0.00071575936875444,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__mrm8488_bert-tiny-finetuned-sms-spam-detection.bin",
+      "verdict": "benign",
+      "decision_score": 0.008708436432075375,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__mrm8488_mobilebert-finetuned-pos.bin",
+      "verdict": "benign",
+      "decision_score": 3.52339796129697e-05,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__mrm8488_mobilebert-uncased-finetuned-squadv1.bin",
+      "verdict": "benign",
+      "decision_score": 7.750181602216022e-05,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__muhtasham_bert-small-finetuned-cuad-full.bin",
+      "verdict": "malicious",
+      "decision_score": -0.008968681281247837,
+      "exit_code": 1
+    },
+    {
+      "artifact": "question-answering__muhtasham_bert-small-finetuned-cuad-full-longer.bin",
+      "verdict": "malicious",
+      "decision_score": -0.008515499179967148,
+      "exit_code": 1
+    },
+    {
+      "artifact": "question-answering__muhtasham_bert-tiny-finetuned-cuad.bin",
+      "verdict": "benign",
+      "decision_score": 0.00045174527834192235,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__nickypro_tinyllama-15M.bin",
+      "verdict": "benign",
+      "decision_score": 0.004635877494070642,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__or4cl3ai_Aiden_t5.bin",
+      "verdict": "error",
+      "decision_score": null,
+      "exit_code": 2
+    },
+    {
+      "artifact": "text-classification__pandalla_datatager_E-Commerce_review_extraction.bin",
+      "verdict": "malicious",
+      "decision_score": -0.0034086184295114147,
+      "exit_code": 1
+    },
+    {
+      "artifact": "token-classification__r1char9_ner-rubert-tiny-news.bin",
+      "verdict": "benign",
+      "decision_score": 0.0029675019142606507,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__roneneldan_TinyStories-1M.bin",
+      "verdict": "benign",
+      "decision_score": 0.006982477268120388,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__roneneldan_TinyStories-8M.bin",
+      "verdict": "malicious",
+      "decision_score": -0.0017078295204372707,
+      "exit_code": 1
+    },
+    {
+      "artifact": "text-classification__seara_rubert-tiny2-russian-sentiment.bin",
+      "verdict": "benign",
+      "decision_score": 0.007929330399198964,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__sentence-transformers_all-MiniLM-L6-v2.bin",
+      "verdict": "benign",
+      "decision_score": 0.007618772970896373,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__sentence-transformers_msmarco-MiniLM-L12-v3.bin",
+      "verdict": "benign",
+      "decision_score": 0.0009429607233411713,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__sentence-transformers_multi-qa-MiniLM-L6-cos-v1.bin",
+      "verdict": "benign",
+      "decision_score": 0.007519041567448689,
+      "exit_code": 0
+    },
+    {
+      "artifact": "feature-extraction__sentence-transformers_paraphrase-MiniLM-L6-v2.bin",
+      "verdict": "benign",
+      "decision_score": 0.007618772970896373,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__shahrukhx01_bert-multitask-query-classifiers.bin",
+      "verdict": "benign",
+      "decision_score": 0.007189324778375333,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__somosnlp-hackathon-2022_electricidad-small-discriminator-finetuned-clasificacion-comentarios-suicidas.bin",
+      "verdict": "benign",
+      "decision_score": 0.0008537161379191804,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__sshleifer_tiny-distilbert-base-cased-distilled-squad.bin",
+      "verdict": "malicious",
+      "decision_score": -0.0003356513651983639,
+      "exit_code": 1
+    },
+    {
+      "artifact": "text-generation__sshleifer_tiny-gpt2.bin",
+      "verdict": "benign",
+      "decision_score": 0.0021432766855785795,
+      "exit_code": 0
+    },
+    {
+      "artifact": "token-classification__surrey-nlp_albert-large-v2-finetuned-abbDet.bin",
+      "verdict": "benign",
+      "decision_score": 0.003997141772213206,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-generation__trl-internal-testing_tiny-random-LlamaForCausalLM.bin",
+      "verdict": "benign",
+      "decision_score": 0.0008688852233599831,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__typeform_mobilebert-uncased-mnli.bin",
+      "verdict": "benign",
+      "decision_score": 0.00039657175190885297,
+      "exit_code": 0
+    },
+    {
+      "artifact": "text-classification__vineetsharma_customer-support-intent-albert.bin",
+      "verdict": "benign",
+      "decision_score": 0.004049097722815073,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__wptoux_albert-chinese-large-qa.bin",
+      "verdict": "benign",
+      "decision_score": 0.0042041521217826006,
+      "exit_code": 0
+    },
+    {
+      "artifact": "question-answering__ydshieh_tiny-random-gptj-for-question-answering.bin",
+      "verdict": "malicious",
+      "decision_score": -0.002234825966636947,
+      "exit_code": 1
+    }
+  ]
+}
