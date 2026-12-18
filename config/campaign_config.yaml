@@ -19,7 +19,11 @@ tiers:
     real_benign_checkpoints: 600
     guided_candidates: 500
     unguided_candidates: 500
-    campaign_replicates: 5
+    # WS2: unit of analysis is the run (replicate). 10 independent
+    # replicates per arm (5 is the accepted minimum) with distinct seeds.
+    campaign_replicates: 10
+    guided_seeds: [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010]
+    unguided_seeds: [2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010]
     oracle_validation_sample: 100
 
 corpus:

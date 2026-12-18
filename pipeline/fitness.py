@@ -26,6 +26,7 @@ class FitnessMode(Enum):
     ORACLE_DOMINANT = "oracle_dominant"
     CONTINUOUS = "continuous"
     COVERAGE_GUIDED = "coverage_guided"
+    NOVEL_BYPASS = "novel_bypass"
 
 
 def compute_fitness(detected_count: int, total_scanners: int, decision_score: float | None) -> float:
@@ -232,3 +233,30 @@ def compute_fitness_lexicographic(
         return 10.0 + coverage_delta  # Tier 4: Coverage improvement
     
     return 1.0  # Tier 5: Valid but nothing special
+
+
+def compute_fitness_novel_bypass(
+    scanner_verdicts: dict[str, str],
+    execution_oracle_verdict: str,
+    is_valid: bool,
+    decision_score: float | None,
+    bypass_seen: bool,
+    novelty_score: float = 0.0,
+    coverage_delta: float = 0.0,
+    weights: FitnessWeights = DEFAULT_WEIGHTS,
+) -> float:
+    """Novel-bypass fitness (T5.2).
+
+    A confirmed bypass whose signature was already found earns only evasion and
+    boundary credit: no oracle multiplier, novelty or coverage. Anything else is
+    scored by the continuous fitness.
+    """
+    confirmed = is_valid and execution_oracle_verdict == "malicious"
+    if confirmed and bypass_seen:
+        benign = sum(1 for v in scanner_verdicts.values() if v == "benign")
+        dist = abs(decision_score) if decision_score is not None else 1.0
+        return weights.evasion * benign + weights.boundary / (1.0 + dist)
+    return compute_fitness_continuous(
+        scanner_verdicts, execution_oracle_verdict, is_valid,
+        decision_score, novelty_score, coverage_delta, weights,
+    )

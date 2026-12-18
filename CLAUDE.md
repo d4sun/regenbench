@@ -51,7 +51,7 @@ Campaign loop lives in `scripts/run_fuzzing_campaign.py`; per-candidate verdicts
 
 Fresh run (2026-08-31, this host, docker, 304 real HF corpus): guided 223/473 valid bypasses (47.1%), unguided 74/401 (18.5%), Fisher p=0, z=8.92; Q_first guided [4], unguided [3]. Full details in `docs/evaluation-report.md` (regenerate with `scripts/run_evaluation_suite.py` or `scripts/generate_evaluation_report.py`).
 
-**Peer-review fixes (2026-08-30)**: reachable-space coverage (was 0.5% opcode / 0.8% callable against theoretical max; now 45.6% opcode / 60-80% callable reachable + family entropy + family bypass coverage, see `docs/evaluation-report.md` Coverage Growth), per-round family quotas (≤40% per family, ≥1 per family, entropy target 1.5), payload-level callable diversification for template families (5→12 sinks), `StraceOracle` (0% FP strace-based syscall oracle replacing DynaHug 63.5% FP), GGUF re-scoped as format-complexity demo (synthetic `benign_gguf()` default, real `data/gguf_benign_corpus/` optional), repair triage (30% escapes are `indirect_chain`/`runstring` quarantined, not sanitized).
+**Peer-review fixes (2026-08-30)**: reachable-space coverage (was 0.5% opcode / 0.8% callable against theoretical max; now 45.6% opcode / 60-80% callable reachable + family entropy + family bypass coverage, see `docs/evaluation-report.md` Coverage Growth), per-round family quotas (≤40% per family, ≥1 per family, entropy target 1.5), payload-level callable diversification for template families (5→12 sinks), `StraceOracle` (strace-based syscall oracle; standalone, NOT wired into the campaign, so its FP rate is not a campaign claim; the campaign's `strace_verdict` is a proxy for the execution verdict), GGUF re-scoped as format-complexity demo (synthetic `benign_gguf()` default, real `data/gguf_benign_corpus/` optional), repair triage (30% escapes are `indirect_chain`/`runstring` quarantined, not sanitized).
 
 ## Module map
 
@@ -64,7 +64,7 @@ Fresh run (2026-08-31, this host, docker, 304 real HF corpus): guided 223/473 va
 | `pipeline/mutators.py` | opcode swap / callable sub / arg fuzz / stacking / encoding | `PickleMutator.mutate` (Python); Rust `crates/regenbench-core/src/mutators.rs` (not wired) |
 | `pipeline/evasion.py` | 11 static-signature evasion strategies + `apply_pipeline` | `STRATEGIES`, `PIPELINE_ORDER` |
 | `pipeline/validity.py` | container-sandboxed load + trigger poll ("did it execute") | `ValidityOracle`, `_trigger_exists` |
-| `pipeline/monitor.py` | strace syscall oracle (0% FP) + load-time monitor | `StraceOracle`, `LoadTimeMonitor` |
+| `pipeline/monitor.py` | strace syscall oracle (not wired into campaign) + load-time monitor | `StraceOracle`, `LoadTimeMonitor` |
 | `pipeline/pre_filter.py` | static admission gate for the oracle (fail-open on malformed) | `is_admitted` |
 | `pipeline/runner.py` | generator→filter→scanner fan-out, Config dataclass | `Runner.run`, `Config` |
 | `pipeline/scanners.py` | image registry + container launch primitive | `run_scan`, `SCANNERS` |
