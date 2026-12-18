@@ -237,9 +237,10 @@ rows are vacuous.
 | DynaHug (supplementary, pre-recalibration run) | 94 | 94.0% |
 
 Ground truth is provenance-based (verified public HF repositories). The
-execution oracle (trigger polling / StraceOracle) has 0% FP on benign and gates
-confirmation. The DynaHug figure comes from the run before the oracle was
-recalibrated (see [Limitations](#limitations-and-known-issues)).
+execution oracle (trigger-file polling in `ValidityOracle`) gates bypass
+confirmation; `StraceOracle` is not wired into the campaign. The DynaHug figure
+comes from the run before the oracle was recalibrated (see
+[Limitations](#limitations-and-known-issues)).
 
 ### Monitor and throughput
 

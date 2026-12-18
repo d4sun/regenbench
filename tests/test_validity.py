@@ -30,8 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pipeline.validity import ValidityOracle, _trigger_exists  # noqa: E402
 
 HAVE_PODMAN = __import__("shutil").which("podman") is not None
-BASE_IMAGE = "localhost/regenbench/base:latest"
-GGUF_IMAGE = "localhost/regenbench/gguf:latest"
+BASE_IMAGE = "regenbench/base:latest"
+GGUF_IMAGE = "regenbench/gguf:latest"
 
 
 def _image_exists(image: str) -> bool:
@@ -337,6 +337,17 @@ class TestGgufValidation(unittest.TestCase):
              mock.patch("pipeline.validity._trigger_exists", return_value=True):
             ok = self.oracle.validate_gguf(b"GGUF")
             self.assertTrue(ok.get("verdict") == "executed" if isinstance(ok, dict) else ok)
+
+
+class TestDefaultImageName(unittest.TestCase):
+    """The validity oracle must use the image tag the build scripts produce
+    (`regenbench/base:latest`), not a podman-only `localhost/...` prefix that
+    Docker cannot resolve (it failed every torch validity check with exit 125)."""
+
+    def test_default_image_is_docker_resolvable_tag(self):
+        self.assertEqual(ValidityOracle(container_backend="docker").image,
+                         "regenbench/base:latest")
+        self.assertFalse(ValidityOracle(container_backend="docker").image.startswith("localhost/"))
 
 
 if __name__ == "__main__":
