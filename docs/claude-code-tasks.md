@@ -4,20 +4,18 @@ Paste one task at a time into Claude Code, in order. Each is self-contained: fil
 what to do, and a **Verify** block whose passing = done. Rationale and the full
 change design are in `docs/task3-remediation-plan.md` (workstream IDs WS0–WS7 below).
 
-**Current state (2026-12-18):** campaign crashes on candidate 1 (`base_abs` undefined);
-execution confirmation is vacuous (`is_valid` always true); `data/regenbench_campaign.db`
-is a crash stub; `data/shelf_life.db` is deleted; the "ShadowPickle baseline" is actually
-a feedback-off run of our own generator; stats are pseudoreplicated. So RQ1/RQ2/H1/H2 are
-currently unsupported. Fix WS0 first, then re-measure everything.
+**Status update (2026-12-19, final):** all tasks T1–T9 below are implemented and verified
+(see PR #88 and `docs/evaluation-report.md`). Highlights: A1/A2/A3 fixed; main-tier
+10 guided + 10 unguided runs (396 candidates, 344 execution-valid, 91 confirmed bypasses);
+T5.1 feedback-only ablation, T5.2 NOVEL_BYPASS (3 distinct families, 0.84 nats entropy) and
+T5.3 diversity reporting complete; T6 diagnosis + closed loop; T7 payload library + measured
+plausibility (2/91 plausible); T8 independent PickleSentry scanner + benign FP measurement;
+T9 fixed-seed reproduction, artifact manifest, and CI pilot smoke. Test suite: **312 passed,
+3 skipped, 313 subtests passed** (`uv run python -m pytest tests/ -q`).
 
-**Status update (2026-12-18, second pass):** the "Current state" paragraph above is
-stale. Landed on `main`: A1 bool confirmation and A2 `base_abs` (e5bf37d), WS0 metric contract
-(5044b29), honest feedback-off baseline (14d15e4). Done in the working tree, not yet committed:
-A3 resolved by retiring the StraceOracle claim (CLAUDE.md corrected; still not wired);
-T4 per-run Mann-Whitney stats with median/IQR, method label fixed, `tests/test_per_run_stats.py`
-passing. T5 part 2 (NOVEL_BYPASS fitness, `BypassSignatureTracker`, campaign branch, `tests/test_novel_bypass.py`) also in the working tree. T5 parts 1 and 3 (one-variable ablation, bypass-entropy report) still open. Open: T2 (campaign DB and shelf-life regeneration needs docker + images on the lab host),
-T5-T9. Test suite: 250 tests, one env-only import failure (`huggingface_hub` missing on the host
-Python; run under `uv`).
+The earlier 2026-12-18 notes ("Current state" and "Status update, second pass") described
+pre-fix findings and are superseded by the status above; see `docs/task3-remediation-plan.md`
+for the original rationale.
 
 ---
 
