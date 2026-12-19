@@ -7,7 +7,7 @@ machine-readable results.json summarizing the key quantitative findings.
 
 Usage:
     python3 scripts/save_results.py [--db data/regenbench_campaign.db] \
-        [--out results] [--corpus-dir real_benign_corpus/all]
+        [--out results] [--corpus-dir real_benign_corpus/all_pt]
 """
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--db", default="data/regenbench_campaign.db")
     ap.add_argument("--out", default="results")
-    ap.add_argument("--corpus-dir", default="real_benign_corpus/all")
+    ap.add_argument("--corpus-dir", default="real_benign_corpus/all_pt")
     ap.add_argument("--gguf-corpus-dir", default="data/gguf_benign_corpus")
     ap.add_argument("--malhug-dir", default="data/malhug")
     args = ap.parse_args()

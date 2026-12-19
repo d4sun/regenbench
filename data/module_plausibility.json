@@ -1,0 +1,15 @@
+{
+  "roots": [
+    "accelerate",
+    "builtins",
+    "collections",
+    "flair",
+    "item2idx_not_encoded",
+    "neural_compressor",
+    "pathlib",
+    "torch",
+    "transformers"
+  ],
+  "n_models": 162,
+  "min_models": 1
+}

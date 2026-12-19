@@ -1,0 +1,10 @@
+{
+  "scanner": "picklesentry",
+  "corpus_dir": "real_benign_corpus/all_pt",
+  "sample": 100,
+  "seed": 1337,
+  "scanned": 100,
+  "malicious": 3,
+  "errors": 0,
+  "fp_rate": 0.03
+}

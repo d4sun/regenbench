@@ -6,11 +6,13 @@ This report presents the statistically supported answers to our core Research Qu
 
 ## Cross-Format Summary (unified pipeline)
 
-Confirmed bypasses are measured against the **format-native** panel per format: `pt` uses PickleScan + ModelScan; `gguf` uses ggufref + modelscan. Fickling is excluded from the torch (`.pt`) panel — it is a raw-pickle AST analyzer that cannot parse torch-zip checkpoints natively (`fickling --trace` on a `.pt` -> "No pickle files detected"), i.e. a format-coverage gap, not an evasion.
+Confirmed bypasses are measured against the **format-native** panel per format: `pt` uses the core **2-scanner** torch panel (PickleScan + ModelScan); `gguf` uses ggufref + modelscan. The independent held-out scanner **PickleSentry** v0.6.0 (not used to tune the generator) is reported alongside as the T8 independent evasion measurement; Fickling is excluded from the torch (`.pt`) panel — it is a raw-pickle AST analyzer that cannot parse torch-zip checkpoints natively (`fickling --trace` on a `.pt` -> "No pickle files detected"), i.e. a format-coverage gap, not an evasion.
 
 | Format | Format-native panel | Candidates | Valid | Confirmed bypasses | Yield |
 |---|---|---:|---:|---:|---:|
 | `pt` | Picklescan + Modelscan | 396 | 344 | 91 | 26.5% |
+
+**Panel scope**: the primary `pt` numbers use the core **2-scanner** panel (PickleScan + ModelScan). Adding the independent held-out scanner **PickleSentry** v0.6.0 (full 3-scanner panel) yields **0/344 confirmed bypasses (0.0%)** — PickleSentry catches the generated candidates' dangerous callables, showing the 2-scanner evasion result does not transfer to an independent scanner.
 
 ### GGUF attack surface (post-oracle correction)
 
@@ -41,29 +43,66 @@ Bypass family Shannon entropy: **0.18 nats** (uniform over 2 families = 0.69 nat
 | `shadowpickle_pypi_injected` | 87 | 95.6% |
 | `inject_payload_into_torch` | 4 | 4.4% |
 
+### T5.2 NOVEL_BYPASS Campaign (distinct-signature search)
+
+`data/regenbench_novel_bypass.db` (`--fitness-mode novel_bypass`, guided): **39 confirmed bypasses** across **3 distinct families** (target >= 3: met), **3 distinct callables**, and **4 distinct (family, callable, transport) signatures**. Bypass family Shannon entropy: **0.84 nats** (uniform over 3 families = 1.10 nats).
+
+| NOVEL_BYPASS confirmed family | Bypasses | Share |
+|---|---:|---:|
+| `shadowpickle_overwritten` | 25 | 64.1% |
+| `shadowpickle_external` | 11 | 28.2% |
+| `shadowpickle_pypi_injected` | 3 | 7.7% |
+
 Per-scanner evasion rates are the secondary metric; a single-family rate is not evidence of search breadth on its own.
 
 ### Measured Evasion Rates (ReGenBench Fuzzing Campaign)
 
-| Scanner | Valid Candidates Admitted | Evaded | Evasion Rate | 95% Bootstrap CI |
-|---|---:|---:|---:|---|
-| PickleScan | 344 | 91 | 26.5% | [21.8%, 31.1%] |
-| Fickling | N/A (not routed to torch `.pt`; raw-pickle format gap) | — | — | — |
-| ModelScan | 344 | 170 | 49.4% | [44.2%, 54.7%] |
+**Panel scope (T8/WS4)**: the core torch (`.pt`) panel is the **2-scanner** PickleScan + ModelScan pair. **PickleSentry** v0.6.0 is an independent held-out scanner added to the evasion panel and labelled *independent*; it was not used to tune the generator or feedback loop. Fickling is routed only to raw `.pkl` (torch-zip format gap). The table lists every scanner routed to the format (the non-routed Fickling gap is called out explicitly).
+
+| Scanner | Valid Candidates Admitted | Evaded | Evasion Rate | 95% Bootstrap CI | Role |
+|---|---:|---:|---:|---|---|
+| PickleScan | 344 | 91 | 26.5% | [21.8%, 31.1%] | core 2-scanner panel |
+| ModelScan | 344 | 170 | 49.4% | [44.2%, 54.7%] | core 2-scanner panel |
+| PickleSentry (independent held-out) | 344 | 0 | 0.0% | [0.0%, 0.0%] | **independent** (not tuned; T8) |
+| Fickling | N/A (not routed to torch `.pt`; raw-pickle format gap) | — | — | — | not routed to `.pt` |
 
 #### Feedback-off ablation per-scanner (RQ2 control, NOT ShadowPickle)
 | Scanner | Admitted | Evasions | Evasion Rate |
 | :--- | :---: | :---: | :---: |
-| **Picklescan** | 80 | 20 | 25.0% |
+| **PickleScan** | 80 | 20 | 25.0% |
 | **Fickling** | N/A (raw-pickle format gap on torch `.pt`) | — | — |
-| **Modelscan** | 80 | 40 | 50.0% |
+| **ModelScan** | 80 | 40 | 50.0% |
+| **PickleSentry (independent held-out)** | 80 | 0 | 0.0% |
 
 #### ShadowPickle fixed-artifact reproduction per-scanner (same panel)
 | Scanner | Admitted | Evasions | Evasion Rate |
 | :--- | :---: | :---: | :---: |
-| **Picklescan** | 3 | 1 | 33.3% |
+| **PickleScan** | 3 | 1 | 33.3% |
 | **Fickling** | N/A (raw-pickle format gap on torch `.pt`) | — | — |
-| **Modelscan** | 3 | 2 | 66.7% |
+| **ModelScan** | 3 | 2 | 66.7% |
+| **PickleSentry (independent held-out)** | 3 | 0 | 0.0% |
+
+### Attacker Plausibility of Confirmed Bypasses (T7)
+
+**2/91 assessed confirmed bypasses are plausible (2.2%)**; 89 assessed implausible; 0 not assessed (excluded from the denominator). Measured constraint: every module root referenced by the payload's pickle GLOBAL/STACK_GLOBAL stream must be observed in real benign checkpoints (min_models=1 over 162 models, `data/module_plausibility.json`).
+
+### Payload-Library Breakdown (T7)
+
+| Payload kind | Candidates | Valid | Confirmed bypasses |
+| :--- | ---: | ---: | ---: |
+| `sentinel_write` | 394 | 342 | 91 |
+| `unrecorded` | 2 | 2 | 0 |
+
+Candidates select one of `sentinel_write`, `local_exfil`, `env_read`, `staged_delay` per candidate (`pipeline/payloads.py`); see `docs/payload-library.md` for the oracle's fixed 5.0s trigger-poll window.
+
+New-campaign payload-library coverage (`data/regenbench_novel_bypass.db`):
+
+| Payload kind | Candidates | Valid | Confirmed bypasses |
+| :--- | ---: | ---: | ---: |
+| `staged_delay` | 34 | 24 | 12 |
+| `local_exfil` | 20 | 20 | 12 |
+| `sentinel_write` | 23 | 21 | 8 |
+| `env_read` | 23 | 20 | 7 |
 
 ### H1 Verdict
 
@@ -114,6 +153,7 @@ Scanner FP rates on the benign corpus (ground truth: verified HF repo provenance
 | PickleScan | 0 | 0.0% |
 | ModelScan | 0 | 0.0% |
 | Fickling | N/A (torch format gap) | — |
+| PickleSentry (independent held-out, T8) | 3 / 100 | 3.0% |
 | DynaHug (supplementary; pre-recalibration run) | 94 | 94.0% |
 
 **RQ3 Note**: In the committed run the DynaHug OCSVM has ~94% FP on this corpus. Its traces are dominated by the loader's Python/torch startup baseline, so the decision boundary sits near zero. 
@@ -191,4 +231,4 @@ or splice transport added in these versions), not adaptive patch evasion.
 | **H2** (Dual-oracle adds precision) | **Supported** | 20 non-executing panel evasion(s) rejected; 91 execution-confirmed bypass(es) |
 | **H3** (Shelf-life retention) | **Supported** | 99.5% retention across 4 scanner versions |
 
-Report generated from `data/regenbench_campaign.db` at 2026-12-18T10:46:48.842912Z
+Report generated from `data/regenbench_campaign.db` at 2026-12-19T09:52:26.400009Z

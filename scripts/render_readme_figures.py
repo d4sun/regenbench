@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render the README figures as SVG (stdlib only, no plotting dependency).
 
-Numbers are copied from the README "Results" section (run 2026-08-31). Edit the
-data below and re-run to regenerate:
+Numbers are copied from the current measured README "Results" section (20-run
+main campaign, 2026-12-18). Edit the data below and re-run to regenerate:
 
     uv run python scripts/render_readme_figures.py
 
@@ -62,7 +62,7 @@ def arrow(x1, y1, x2, y2, color=MUTED):
 def architecture() -> str:
     b: list[str] = [ARROW_DEF, text(20, 30, "ReGenBench pipeline", 18, weight="bold")]
     # row 1: corpus -> generator -> runner
-    b += box(20, 60, 180, 64, "Benign corpus", ["304 HF checkpoints", "(PT + GGUF)"])
+    b += box(20, 60, 180, 64, "Benign corpus", ["296 HF checkpoints", "(PT + GGUF)"])
     b += box(250, 60, 200, 64, "CandidateGenerator", ["seed + payload + evasion"])
     b += box(500, 60, 200, 64, "Runner (fan-out)", ["one verdict schema"])
     b += [arrow(200, 92, 250, 92), arrow(450, 92, 500, 92)]
@@ -113,14 +113,14 @@ def bar_group(x0, y0, title, rows, subtitle="", max_v=100, width=640):
 
 
 def results() -> str:
-    g1, y = bar_group(30, 40, "Confirmed-bypass yield, guided vs unguided", [
-        ("Unguided (random)", 18.5, GREY, "74 of 401 valid candidates"),
-        ("Guided (oracle-aware)", 47.1, GREEN, "223 of 473 valid candidates"),
-    ], subtitle="Single replicate per arm, 2026-08-31. Fisher p ≈ 0.")
+    g1, y = bar_group(30, 40, "Confirmed-bypass yield, guided vs unguided (per-run median)", [
+        ("Unguided (current)", 21.8, GREY, "median across 10 runs; 34/163 valid"),
+        ("Guided (oracle-aware)", 30.8, GREEN, "median across 10 runs; 57/181 valid"),
+    ], subtitle="Main tier: 10 independent runs/arm, 2026-12-18. Mann-Whitney U=19.5, p=0.023.")
     g2, y2 = bar_group(30, y + 30, "Distinct baseline / control numbers (not a superiority claim)", [
         ("Feedback-off ablation (RQ2 control)", 25.0, GREY, "20 of 80 valid; ReGenBench generator with feedback off — NOT ShadowPickle"),
-        ("ReGenBench, PickleScan", 34.0, BLUE, "297 of 874 valid candidates"),
-        ("ReGenBench, ModelScan", 51.5, BLUE, "450 of 874"),
+        ("ReGenBench, PickleScan", 26.5, BLUE, "91 of 344 valid candidates"),
+        ("ReGenBench, ModelScan", 49.4, BLUE, "170 of 344 valid candidates"),
     ], subtitle="Real published ShadowPickle evasion rate: 63% (cited explicitly; not beaten by ReGenBench). Fixed-artifact reproduction: 33.3% (1/3, same panel).")
     g3, y3 = bar_group(30, y2 + 30, "H3 shelf-life: bypass retention on historical versions", [
         ("picklescan 1.0.4", 99.3, GREEN, "298 of 300 retained"),
@@ -132,22 +132,23 @@ def results() -> str:
 
 
 def bypass_share() -> str:
-    b: list[str] = [text(30, 40, "Confirmed pickle bypasses by family (guided-r1 + unguided-r1)", 16,
+    b: list[str] = [text(30, 40, "Confirmed pickle bypasses by family (20-run main campaign)", 16,
                          weight="bold"),
-                    text(30, 60, "293 of 297 bypasses are pypi_injected via splice.", 12, fill=MUTED)]
+                    text(30, 60, "87 of 91 bypasses are pypi_injected via splice.", 12, fill=MUTED)]
     x, y, total_w = 30, 90, 620
-    parts = [(293, RED), (4, ORANGE)]
+    parts = [(87, RED), (4, ORANGE)]
     total = sum(v for v, _ in parts)
     cx = x
     for v, col in parts:
         w = total_w * v / total
         b.append(f'<rect x="{cx:.1f}" y="{y}" width="{w:.1f}" height="44" fill="{col}"/>')
         cx += w
-    b.append(text(x + 10, y + 28, "pypi_injected: 293 (98.7%)", 14, fill="#ffffff", weight="bold"))
+    b.append(text(x + 10, y + 28, "pypi_injected: 87 (95.6%)", 14, fill="#ffffff", weight="bold"))
     b.append(text(x, y + 66, "gadget, external, overwritten, indirect_chain: 0 bypasses", 12, fill=MUTED))
-    b.append(text(x, y + 84, "inject_payload_into_torch: 4 (1.3%)", 12, fill=MUTED))
-    b.append(text(x, y + 112, "Read the 34% headline with this in mind: it is one scanner blind spot.", 12))
-    return svg(680, 230, [ARROW_DEF] + b, "Confirmed bypasses by family")
+    b.append(text(x, y + 84, "inject_payload_into_torch: 4 (4.4%)", 12, fill=MUTED))
+    b.append(text(x, y + 112, "Read the 26.5% headline with this in mind: it is one scanner blind spot;", 12))
+    b.append(text(x, y + 130, "the NOVEL_BYPASS campaign reaches 3 distinct bypass families.", 12, fill=MUTED))
+    return svg(680, 250, [ARROW_DEF] + b, "Confirmed bypasses by family")
 
 
 def gguf() -> str:

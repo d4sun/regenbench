@@ -1,6 +1,6 @@
 # Scanner-Failure Diagnosis (Contribution B)
 
-Source DB: `data/regenbench_campaign.db`; valid pickle candidates x scanners: 688 rows. Generated 2026-12-18T10:43:27.512830+00:00.
+Source DB: `data/regenbench_campaign.db`; valid pickle candidates x scanners: 688 rows. Generated 2026-12-18T10:49:41.425068+00:00.
 
 Each scanner gets one shallow decision tree (max depth 3) predicting *bypass* (scanner verdict `benign` on an execution-confirmed candidate) from: attack family, transport, dangerous callable, and evasion strategies. F1 is held-out (stratified 5-fold). Target F1 >= 0.9.
 
@@ -14,7 +14,7 @@ Each scanner gets one shallow decision tree (max depth 3) predicting *bypass* (s
 
 ### picklescan
 
-**Top bypass rule:** none reached the purity threshold.
+**Top bypass rule** (leaf purity 1.00, support 4): `!callable=family::pypi_injected` AND `callable=IPython.utils.process::system`
 
 ```text
 |--- callable=family::pypi_injected <= 0.50
@@ -43,7 +43,7 @@ Each scanner gets one shallow decision tree (max depth 3) predicting *bypass* (s
 
 ### modelscan
 
-**Top bypass rule:** none reached the purity threshold.
+**Top bypass rule** (leaf purity 1.00, support 36): `!callable=family::pypi_injected` AND `callable=family::external` AND `!strategy=none`
 
 ```text
 |--- callable=family::pypi_injected <= 0.50

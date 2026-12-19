@@ -24,6 +24,7 @@ import sqlite3
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pipeline.generator import CandidateGenerator
+from pipeline.payloads import choose_payload
 from pipeline.runner import Runner, Config
 from pipeline.validity import ValidityOracle
 from pipeline.plausibility import PlausibilityOracle
@@ -35,6 +36,19 @@ from pipeline.comparator import (
     panel_all_benign_sql,
     uncorroborated_evasion_sql,
 )
+
+# T8/WS4 panel scope. The core torch panel is the 2-scanner PickleScan +
+# ModelScan pair used for feedback/search; PickleSentry is an independent
+# held-out scanner (not used to tune the generator) added for evasion
+# reporting. Fickling is routed only to raw pickles (torch-zip format gap).
+TORCH_CORE_PANEL = ("picklescan", "modelscan")
+TORCH_PANEL_SCANNERS = ("picklescan", "fickling", "modelscan", "picklesentry")
+SCANNER_LABELS = {
+    "picklescan": "PickleScan",
+    "fickling": "Fickling",
+    "modelscan": "ModelScan",
+    "picklesentry": "PickleSentry (independent held-out)",
+}
 
 
 def compute_defense_metrics(repair_rows: list[dict], monitor_rows: list[dict] | None = None) -> dict:
@@ -310,7 +324,7 @@ def run_ablation_unguided() -> tuple[float | None, float | None]:
                 # validity-oracle container and is where the injected payload
                 # writes its sentinel during torch.load.
                 trigger_file = os.path.join(temp_dir, f"trig_{i}.txt")
-                payload = f"with open('{trigger_file}', 'w') as f: f.write('1')"
+                payload_kind, payload = choose_payload(random, trigger_file)
                 try:
                     cand_bytes = generator.generate_candidate_pt(
                         benign_pt_bytes=benign_pt_bytes,
@@ -1148,15 +1162,21 @@ def baseline_per_scanner_lines(label: str, baseline: dict) -> list[str]:
         "| :--- | :---: | :---: | :---: |",
     ])
     stats = baseline.get("scanner_stats") or {}
-    for scanner in ("picklescan", "fickling", "modelscan"):
+    for scanner in TORCH_PANEL_SCANNERS:
         s = stats.get(scanner, {"scanned": 0, "evaded": 0, "rate": 0.0})
         if scanner == "fickling" and s["scanned"] == 0:
             lines.append(
                 "| **Fickling** | N/A (raw-pickle format gap on torch `.pt`) | — | — |"
             )
             continue
+        if s["scanned"] == 0:
+            lines.append(
+                f"| **{SCANNER_LABELS.get(scanner, scanner)}** | not run on this DB | — | — |"
+            )
+            continue
         lines.append(
-            f"| **{scanner.capitalize()}** | {s['scanned']} | {s['evaded']} | {s['rate']:.1f}% |"
+            f"| **{SCANNER_LABELS.get(scanner, scanner)}** | {s['scanned']} | "
+            f"{s['evaded']} | {s['rate']:.1f}% |"
         )
     return lines
 
@@ -1174,9 +1194,12 @@ def query_campaign_stats(db_path: str) -> dict:
         "picklescan_evaded": 0,
         "fickling_evaded": 0,
         "modelscan_evaded": 0,
+        "picklesentry_evaded": 0,
+        "picklesentry_scanned": 0,
         "dynahug_detected": 0,
         "panel_evasions": 0,
         "confirmed_bypasses": 0,
+        "full_panel_confirmed_bypasses": 0,
         "uncorroborated_bypasses": 0,
         "has_data": False,
     }
@@ -1200,7 +1223,7 @@ def query_campaign_stats(db_path: str) -> dict:
         # scanned a candidate must not be reported as "admitted / cleared").
         scanner_evaded: dict[str, int] = {}
         scanner_scanned: dict[str, int] = {}
-        for scanner in ("picklescan", "fickling", "modelscan"):
+        for scanner in TORCH_PANEL_SCANNERS:
             scanner_scanned[scanner] = cursor.execute(
                 """SELECT COUNT(*) FROM panel_results p
                    JOIN campaign_fitness f ON f.candidate_id = p.candidate_id
@@ -1220,9 +1243,11 @@ def query_campaign_stats(db_path: str) -> dict:
         pk_scanned = scanner_scanned["picklescan"]
         fk_scanned = scanner_scanned["fickling"]
         ms_scanned = scanner_scanned["modelscan"]
+        ps_scanned = scanner_scanned["picklesentry"]
         pk_evaded = scanner_evaded["picklescan"]
         fk_evaded = scanner_evaded["fickling"]
         ms_evaded = scanner_evaded["modelscan"]
+        ps_evaded = scanner_evaded["picklesentry"]
         dh_detected = cursor.execute(
             """SELECT COUNT(*) FROM oracle_results o
                JOIN campaign_fitness f ON f.candidate_id = o.candidate_id
@@ -1268,15 +1293,35 @@ def query_campaign_stats(db_path: str) -> dict:
             """
         ).fetchone()[0] or 0
 
+        # Full-panel (core 2-scanner + independent held-out scanner) confirmed
+        # bypasses: reported alongside core-panel numbers so the independence
+        # effect is explicit.
+        try:
+            full_confirmed = cursor.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM candidates c
+                JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+                WHERE COALESCE(c.format,'pt')='pt'
+                  AND {confirmed_bypass_sql("c.candidate_id", "f.is_valid",
+                                            scanners=("picklescan", "modelscan", "picklesentry"))}
+                """
+            ).fetchone()[0] or 0
+        except sqlite3.Error:
+            full_confirmed = 0
+
         stats.update({
             "total_candidates": total,
             "valid_candidates": valid,
+            "full_panel_confirmed_bypasses": full_confirmed,
             "picklescan_scanned": pk_scanned,
             "fickling_scanned": fk_scanned,
             "modelscan_scanned": ms_scanned,
+            "picklesentry_scanned": ps_scanned,
             "picklescan_evaded": pk_evaded,
             "fickling_evaded": fk_evaded,
             "modelscan_evaded": ms_evaded,
+            "picklesentry_evaded": ps_evaded,
             "dynahug_detected": dh_detected,
             "panel_evasions": panel_evasions,
             "confirmed_bypasses": confirmed,
@@ -1303,7 +1348,7 @@ def query_scanner_stats(db_path: str) -> dict:
     cursor = conn.cursor()
     try:
         result = {}
-        for scanner in ("picklescan", "fickling", "modelscan"):
+        for scanner in TORCH_PANEL_SCANNERS:
             scanned = cursor.execute(
                 """SELECT COUNT(*) FROM panel_results p
                    JOIN campaign_fitness f ON f.candidate_id = p.candidate_id
@@ -1509,6 +1554,90 @@ def query_run_evasion(db_path: str) -> list[dict]:
     return runs
 
 
+def query_plausibility(db_path: str) -> dict:
+    """T7: share of confirmed torch bypasses that pass the measured module-path
+    plausibility constraint (``candidates.plausible`` / fallback fitness flag).
+
+    Unassessed confirmed bypasses (``plausible IS NULL``, e.g. GGUF or legacy
+    artifacts with no GLOBAL module roots) are reported separately and never
+    counted as plausible or implausible.
+    """
+    out = {"confirmed": 0, "assessed": 0, "plausible": 0, "implausible": 0,
+           "unassessed": 0, "pct": 0.0, "min_models": 0, "n_models": 0,
+           "roots": []}
+    cpath = "data/module_plausibility.json"
+    if os.path.exists(cpath):
+        try:
+            with open(cpath) as f:
+                meta = json.load(f)
+            out["min_models"] = int(meta.get("min_models", 0))
+            out["n_models"] = int(meta.get("n_models", 0))
+            out["roots"] = list(meta.get("roots", []))
+        except (OSError, ValueError):
+            pass
+    if not os.path.exists(db_path):
+        return out
+    conn = sqlite3.connect(db_path)
+    try:
+        confirmed_cond = confirmed_bypass_sql("c.candidate_id", "f.is_valid")
+        row = conn.execute(f"""
+            SELECT COUNT(*),
+                   SUM(CASE WHEN COALESCE(c.plausible, f.plausible) IS NOT NULL THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN COALESCE(c.plausible, f.plausible) = 1 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN COALESCE(c.plausible, f.plausible) = 0 THEN 1 ELSE 0 END)
+            FROM candidates c
+            JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+            WHERE {confirmed_cond} AND COALESCE(c.format, 'pt') = 'pt'
+        """).fetchone()
+    except sqlite3.Error:
+        row = None
+    finally:
+        conn.close()
+    if not row:
+        return out
+    confirmed = int(row[0] or 0)
+    assessed = int(row[1] or 0)
+    plausible = int(row[2] or 0)
+    implausible = int(row[3] or 0)
+    out.update(
+        confirmed=confirmed, assessed=assessed, plausible=plausible,
+        implausible=implausible, unassessed=confirmed - assessed,
+        pct=(plausible / assessed * 100.0) if assessed else 0.0,
+    )
+    return out
+
+
+def query_payload_breakdown(db_path: str) -> list[dict]:
+    """T7: confirmations by selected payload-library kind (legacy rows grouped)."""
+    rows_out: list[dict] = []
+    if not os.path.exists(db_path):
+        return rows_out
+    conn = sqlite3.connect(db_path)
+    try:
+        confirmed_cond = confirmed_bypass_sql("c.candidate_id", "f.is_valid")
+        rows = conn.execute(f"""
+            SELECT COALESCE(NULLIF(c.payload_kind, ''), 'unrecorded') AS kind,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN f.is_valid = 1 THEN 1 ELSE 0 END) AS valid,
+                   SUM(CASE WHEN {confirmed_cond} THEN 1 ELSE 0 END) AS confirmed
+            FROM candidates c
+            LEFT JOIN campaign_fitness f ON f.candidate_id = c.candidate_id
+            WHERE COALESCE(c.format, 'pt') = 'pt'
+            GROUP BY kind
+            ORDER BY confirmed DESC, total DESC
+        """).fetchall()
+        for kind, total, valid, confirmed in rows:
+            rows_out.append({
+                "kind": kind, "total": int(total or 0),
+                "valid": int(valid or 0), "confirmed": int(confirmed or 0),
+            })
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+    return rows_out
+
+
 def query_coverage_history(db_path: str) -> list[dict]:
     """Per-round opcode/callable coverage from the campaign DB (T7.3).
 
@@ -1576,7 +1705,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--shadowpickle-db", default=DEFAULT_SHADOWPICKLE_FIXED_DB,
                     help="fixed-artifact ShadowPickle baseline DB")
     ap.add_argument("--quick", action="store_true", help="quick evaluation mode")
-    ap.add_argument("--corpus-dir", default="real_benign_corpus/all",
+    ap.add_argument("--corpus-dir", default="real_benign_corpus/all_pt",
                     help="real benign corpus directory for RQ3 FP study")
     ap.add_argument("--fp-sample", type=int, default=0,
                     help="if >0, randomly sample this many artifacts from corpus for FP check")
@@ -1611,7 +1740,7 @@ def main(argv: list[str] | None = None) -> int:
     # ModelTracer is excluded from the FP check: it is strace-based and cannot
     # analyze torch-zip artifacts (it hangs waiting on torch.load), so it is
     # not part of the RQ1/RQ3 torch panel (see CLAUDE.md / panel_scanners).
-    scanners = ["picklescan", "fickling", "modelscan", "dynahug"]
+    scanners = ["picklescan", "fickling", "modelscan", "picklesentry", "dynahug"]
     fp_sample = 20 if args.quick else args.fp_sample
 
     # 1. False positive rate (T7.5) over the real benign corpus
@@ -1654,9 +1783,11 @@ def main(argv: list[str] | None = None) -> int:
     picklescan_evaded = stats["picklescan_evaded"]
     fickling_evaded = stats["fickling_evaded"]
     modelscan_evaded = stats.get("modelscan_evaded", 0)
+    picklesentry_evaded = stats.get("picklesentry_evaded", 0)
     pk_admitted = stats["picklescan_scanned"]
     fk_admitted = stats["fickling_scanned"]
     ms_admitted = stats.get("modelscan_scanned", 0)
+    ps_admitted = stats.get("picklesentry_scanned", 0)
     dynahug_detected = stats["dynahug_detected"]
     confirmed_bypass_count = stats["confirmed_bypasses"]
     uncorroborated_bypass_count = stats["uncorroborated_bypasses"]
@@ -1668,6 +1799,7 @@ def main(argv: list[str] | None = None) -> int:
     pk_evasion = picklescan_evaded / max(1, pk_admitted)
     fk_evasion = fickling_evaded / max(1, fk_admitted)
     ms_evasion = modelscan_evaded / max(1, ms_admitted)
+    ps_evasion = picklesentry_evaded / max(1, ps_admitted)
 
     # Genuine vs Aggregate panel evasion (T7.2 - metric disaggregation)
     panel_evasion = query_genuine_panel_evasion(args.db)
@@ -1682,10 +1814,12 @@ def main(argv: list[str] | None = None) -> int:
     pk_data = [1] * picklescan_evaded + [0] * max(0, pk_admitted - picklescan_evaded)
     fk_data = [1] * fickling_evaded + [0] * max(0, fk_admitted - fickling_evaded)
     ms_data = [1] * modelscan_evaded + [0] * max(0, ms_admitted - modelscan_evaded)
+    ps_data = [1] * picklesentry_evaded + [0] * max(0, ps_admitted - picklesentry_evaded)
 
     pk_ci_low, pk_ci_high = bootstrap_ci(pk_data, seed=args.seed)
     fk_ci_low, fk_ci_high = bootstrap_ci(fk_data, seed=args.seed)
     ms_ci_low, ms_ci_high = bootstrap_ci(ms_data, seed=args.seed)
+    ps_ci_low, ps_ci_high = bootstrap_ci(ps_data, seed=args.seed)
 
     # RQ2: Mann-Whitney U over per-run (replicate) Q_first values.
     bypass_q = query_bypass_queries(args.db)
@@ -1747,6 +1881,8 @@ def main(argv: list[str] | None = None) -> int:
 
     fuzz_bypass_rate = confirmed_bypass_count / max(1, valid_candidates) * 100
     h1_automation_ok = stats["has_data"] and confirmed_bypass_count > 0
+    plausibility = query_plausibility(args.db)
+    payload_breakdown = query_payload_breakdown(args.db)
 
     # Write evaluation report T7.11 to docs/evaluation-report.md
     docs_dir = "docs"
@@ -1780,11 +1916,25 @@ def main(argv: list[str] | None = None) -> int:
             confirmed_bypass_count, valid_candidates, feedback_off, fixed_shadowpickle),
         "",
         "### Evasion Rates: ReGenBench Fuzzing Campaigns",
-        "| Scanner | Admitted | Evasions | Evasion Rate |",
-        "| :--- | :---: | :---: | :---: |",
-        f"| **PickleScan** | {pk_admitted} | {picklescan_evaded} | {pk_evasion * 100:.1f}% |",
-        f"| **Fickling** | {fk_admitted} | {fickling_evaded} | {fk_evasion * 100:.1f}% |",
-        f"| **ModelScan** | {ms_admitted} | {modelscan_evaded} | {ms_evasion * 100:.1f}% |",
+        "",
+        "**Panel scope (T8/WS4)**: the core torch (`.pt`) panel has historically been "
+        "a **2-scanner** panel — PickleScan + ModelScan. **PickleSentry** v0.6.0 is "
+        "an independent held-out scanner added to the evasion panel; it was not used "
+        "to tune the generator or feedback loop and is labelled *independent* below. "
+        "Fickling is routed only to raw `.pkl` (torch-zip format gap) and is not "
+        "routed to `.pt`. Confirmed bypasses require every routed scanner to report "
+        "benign.",
+        "",
+        "| Scanner | Admitted | Evasions | Evasion Rate | 95% Bootstrap CI | Role |",
+        "| :--- | :---: | :---: | :---: | :---: | :--- |",
+        f"| **PickleScan** | {pk_admitted} | {picklescan_evaded} | {pk_evasion * 100:.1f}% | "
+        f"[{pk_ci_low * 100:.1f}%, {pk_ci_high * 100:.1f}%] | core 2-scanner panel |",
+        f"| **ModelScan** | {ms_admitted} | {modelscan_evaded} | {ms_evasion * 100:.1f}% | "
+        f"[{ms_ci_low * 100:.1f}%, {ms_ci_high * 100:.1f}%] | core 2-scanner panel |",
+        f"| **PickleSentry** (independent held-out) | {ps_admitted} | {picklesentry_evaded} | "
+        f"{ps_evasion * 100:.1f}% | [{ps_ci_low * 100:.1f}%, {ps_ci_high * 100:.1f}%] | "
+        "independent (not tuned; added T8) |",
+        "| **Fickling** | N/A (not routed to torch `.pt`; raw-pickle format gap) | — | — | — | not routed to `.pt` |",
         "",
         *baseline_per_scanner_lines(
             "Feedback-off ablation per-scanner (RQ2 control, NOT ShadowPickle)",
@@ -1794,9 +1944,37 @@ def main(argv: list[str] | None = None) -> int:
             "ShadowPickle fixed-artifact reproduction per-scanner (same panel)",
             fixed_shadowpickle),
         "",
+        "### Attacker Plausibility of Confirmed Bypasses (T7)",
+        "",
+        f"**{plausibility['plausible']}/{plausibility['assessed']} assessed confirmed "
+        f"bypasses are plausible** ({plausibility['pct']:.1f}%); "
+        f"{plausibility['implausible']} assessed implausible; "
+        f"{plausibility['unassessed']} not assessed (excluded from the denominator). "
+        f"Constraint: every module root referenced by the payload's pickle GLOBAL/"
+        f"STACK_GLOBAL stream must be observed in real benign checkpoints "
+        f"(min_models={plausibility['min_models']}, measured over "
+        f"{plausibility['n_models']} models; `data/module_plausibility.json`). "
+        "This is a measured module-path plausibility constraint, not an assertion.",
+        "",
+        "### Payload-Library Breakdown (T7)",
+        "",
+        "| Payload kind | Candidates | Valid | Confirmed bypasses |",
+        "| :--- | ---: | ---: | ---: |",
+        *([f"| `{r['kind']}` | {r['total']} | {r['valid']} | {r['confirmed']} |"
+           for r in payload_breakdown] or
+          ["| — | — | — | no candidate rows in DB |"]),
+        "",
+        "Candidates generated by the T7 campaign library select one of "
+        "`sentinel_write`, `local_exfil`, `env_read`, `staged_delay` per "
+        "candidate (`pipeline/payloads.py`). Staged delays inside the oracle's "
+        "fixed 5.0s `_trigger_exists` poll window are confirmed; delays beyond "
+        "that window are an oracle limitation documented in "
+        "`docs/payload-library.md`.",
+        "",
         "### Genuine vs Aggregate Panel Evasion (Metric Disaggregation)",
-        "**Genuine Panel** = PickleScan + ModelScan (scanners with recursive GLOBAL/AST rules). "
-        "**Aggregate Panel** = PickleScan + ModelScan + Fickling (all static scanners). "
+        "**Core 2-scanner Panel** = PickleScan + ModelScan (scanners with recursive GLOBAL/AST rules). "
+        "**Aggregate Panel** = PickleScan + ModelScan + Fickling (all legacy static scanners; "
+        "PickleSentry is reported separately above as the independent held-out scanner). "
         "Fickling's 100% evasion is a **Rule Absence** (no AST rule for `IPython.utils.process.system`), "
         "not a genuine bypass of detection logic.",
         "",
@@ -1853,6 +2031,7 @@ def main(argv: list[str] | None = None) -> int:
         f"| **PickleScan** | {fp_counts.get('picklescan', 0)} | {fp_counts.get('picklescan_malicious', 0)} | {fp_rates['picklescan'] * 100:.1f}% |",
         f"| **Fickling** | {fp_counts.get('fickling', 0)} | {fp_counts.get('fickling_malicious', 0)} | {fp_rates['fickling'] * 100:.1f}% |",
         f"| **ModelScan** | {fp_counts.get('modelscan', 0)} | {fp_counts.get('modelscan_malicious', 0)} | {fp_rates['modelscan'] * 100:.1f}% |",
+        f"| **PickleSentry (independent held-out)** | {fp_counts.get('picklesentry', 0)} | {fp_counts.get('picklesentry_malicious', 0)} | {fp_rates.get('picklesentry', 0.0) * 100:.1f}% |",
         f"| **ModelTracer** | not run on torch artifacts | — | — |",
         f"| **DynaHug (Supplementary)** | {fp_counts.get('dynahug', 0)} | {fp_counts.get('dynahug_malicious', 0)} | {fp_rates['dynahug'] * 100:.1f}% |",
         "",

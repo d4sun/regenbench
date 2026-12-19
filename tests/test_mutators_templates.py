@@ -206,6 +206,35 @@ class TestPayloadTemplates(unittest.TestCase):
         # runstring sinks receive (code, {}) -- the empty dict literal.
         self.assertIn(b"}", blob)
 
+    def test_external_codeop_chain_alternative_executes(self):
+        from pipeline.templates import template_payload_for_callable
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "fired.txt"
+            payload = f"open({str(target)!r}, 'w').write('1')"
+            blob = template_payload_for_callable(
+                "external", "codeop", "compile_command", payload)
+            parsed = parse_pickle(blob)
+            globals_seen = [arg for op, arg in parsed if op.name == "GLOBAL"]
+            self.assertEqual(globals_seen, [b"types\nFunctionType\n",
+                                            b"codeop\ncompile_command\n"])
+            self.assertIn(payload.encode(), blob)
+            # Execute the standalone stream in-process to prove it fires.
+            pickle.loads(blob)
+            self.assertTrue(target.exists())
+
+    def test_overwritten_codeop_variant_structure(self):
+        from pipeline.templates import template_payload_for_callable
+        payload = "open('/tmp/nonexistent_regenbench_probe', 'w').write('1')"
+        blob = template_payload_for_callable(
+            "overwritten", "codeop", "compile_command", payload)
+        parsed = parse_pickle(blob)
+        globals_seen = [arg for op, arg in parsed if op.name == "GLOBAL"]
+        self.assertEqual(globals_seen, [b"types\nFunctionType\n",
+                                        b"codeop\ncompile_command\n",
+                                        b"collections\nOrderedDict\n"])
+        self.assertIn(payload.encode(), blob)
+        self.assertEqual(parsed[-1][0].name, "STOP")
+
     def test_overwritten_template_two_stage_structure(self):
         t = OverwrittenModuleTemplate()  # collections.OrderedDict
         blob = t.generate_pickle_payload(self.SENTINEL)

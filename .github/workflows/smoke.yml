@@ -70,3 +70,34 @@ jobs:
           name: smoke-report
           path: smoke-report.txt
           retention-days: 7
+
+      # T9: end-to-end pilot smoke. ci/smoke.sh just generated the benign
+      # torch corpus and built the panel images, so a short pilot campaign
+      # exercises candidate generation -> panel -> execution oracle -> DB.
+      - name: Pilot campaign smoke (T9)
+        env:
+          SMOKE_BACKEND: docker
+        run: |
+          set -o pipefail
+          uv run python scripts/run_pilot_campaign.py --quick \
+            --base-checkpoint ci/corpus/torch/benign/benign.pt \
+            --db /tmp/pilot_smoke.db \
+            --attack-families gadget,overwritten,pypi_injected,external,indirect_chain \
+            2>&1 | tee pilot-smoke-report.txt
+          uv run python - <<'PY'
+          import sqlite3
+          conn = sqlite3.connect("/tmp/pilot_smoke.db")
+          n, valid = conn.execute(
+              "SELECT COUNT(*), COALESCE(SUM(is_valid), 0) FROM campaign_fitness"
+          ).fetchone()
+          print(f"pilot rows={n} execution_valid={valid}")
+          assert n > 0, "pilot campaign recorded no fitness rows"
+          PY
+
+      - name: Upload pilot smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-smoke-report
+          path: pilot-smoke-report.txt
+          retention-days: 7

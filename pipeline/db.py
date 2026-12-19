@@ -193,6 +193,18 @@ def init_db(db_path: str) -> None:
         if "consensus_tier" not in fit_cols2:
             cursor.execute("ALTER TABLE campaign_fitness ADD COLUMN consensus_tier TEXT")
 
+        # Migration: T7 attacker-plausibility flag + payload-library kind.
+        # NULL plausible = not assessed (family-only/template/GGUF/no constraint);
+        # 1 = every referenced module root is observed in the real benign corpus;
+        # 0 = references a module root absent from the observed distribution.
+        cand_cols_t7 = {row[1] for row in cursor.execute("PRAGMA table_info(candidates)").fetchall()}
+        for col_name, col_type in [("plausible", "INTEGER"), ("payload_kind", "TEXT")]:
+            if col_name not in cand_cols_t7:
+                cursor.execute(f"ALTER TABLE candidates ADD COLUMN {col_name} {col_type}")
+        fit_cols_t7 = {row[1] for row in cursor.execute("PRAGMA table_info(campaign_fitness)").fetchall()}
+        if "plausible" not in fit_cols_t7:
+            cursor.execute("ALTER TABLE campaign_fitness ADD COLUMN plausible INTEGER")
+
         # Migration: unified cross-format schema (pickle + GGUF). `format`
         # distinguishes the artifact surface ('pt' | 'gguf'); `attack_primitives`
         # is a JSON list of unified primitives (Python imports for pickle, e.g.
@@ -231,6 +243,8 @@ def log_candidate(
     coverage_delta: float | None = None,
     novelty_score: float | None = None,
     consensus_tier: str | None = None,
+    plausible: int | None = None,
+    payload_kind: str | None = None,
 ) -> None:
     """Insert a candidate; on conflict, fill in any newly-provided metadata fields.
 
@@ -245,8 +259,8 @@ def log_candidate(
             (candidate_id, filepath, source, created_at, round_num, seed_model, 
              mutation_template, mutation_depth, callables_used, campaign_type, run_id,
              mutation_strategy, parent_id, generation, oracle_verdict, panel_verdict,
-             coverage_delta, novelty_score, consensus_tier) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             coverage_delta, novelty_score, consensus_tier, plausible, payload_kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(candidate_id) DO UPDATE SET
                 filepath = COALESCE(excluded.filepath, candidates.filepath),
                 source = COALESCE(excluded.source, candidates.source),
@@ -264,7 +278,9 @@ def log_candidate(
                 panel_verdict = COALESCE(excluded.panel_verdict, candidates.panel_verdict),
                 coverage_delta = COALESCE(excluded.coverage_delta, candidates.coverage_delta),
                 novelty_score = COALESCE(excluded.novelty_score, candidates.novelty_score),
-                consensus_tier = COALESCE(excluded.consensus_tier, candidates.consensus_tier)
+                consensus_tier = COALESCE(excluded.consensus_tier, candidates.consensus_tier),
+                plausible = COALESCE(excluded.plausible, candidates.plausible),
+                payload_kind = COALESCE(excluded.payload_kind, candidates.payload_kind)
             """,
             (
                 candidate_id,
@@ -286,6 +302,8 @@ def log_candidate(
                 coverage_delta,
                 novelty_score,
                 consensus_tier,
+                plausible,
+                payload_kind,
             ),
         )
 
@@ -369,7 +387,8 @@ def log_oracle_result(
 
 def log_fitness(db_path: str, candidate_id: str, fitness_score: float, is_valid: bool,
                  transport: str | None = None, strategies: str | None = None,
-                 consensus_tier: str | None = None) -> None:
+                 consensus_tier: str | None = None,
+                 plausible: int | None = None) -> None:
     """Insert or replace fitness evaluation.
 
     ``transport`` / ``strategies`` are the RQ2 combo dimensions recorded so
@@ -379,10 +398,11 @@ def log_fitness(db_path: str, candidate_id: str, fitness_score: float, is_valid:
     with _session(db_path) as (cursor, _):
         cursor.execute(
             """INSERT OR REPLACE INTO campaign_fitness
-            (candidate_id, fitness_score, is_valid, transport, strategies, consensus_tier)
-            VALUES (?, ?, ?, ?, ?, ?)""",
+            (candidate_id, fitness_score, is_valid, transport, strategies,
+             consensus_tier, plausible)
+            VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (candidate_id, fitness_score, 1 if is_valid else 0,
-             transport, strategies, consensus_tier),
+             transport, strategies, consensus_tier, plausible),
         )
 
 

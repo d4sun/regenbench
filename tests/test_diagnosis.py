@@ -76,3 +76,23 @@ def test_cluster_table_reports_only_clusters_with_bypasses():
         ("picklescan", "pypi_injected"), ("modelscan", "gadget")}
     top = table[0]
     assert top["bypasses"] == 1 and top["admitted"] == 1 and top["rate"] == 1.0
+
+
+def test_best_positive_path_handles_sklearn_normalized_value():
+    """Regression: sklearn tree_.value stores proportions, not sample counts.
+
+    With counts assumed from tree_.value, every leaf looked like 1 sample and
+    was skipped as support < min_samples, so no top rule was ever reported.
+    """
+    import pytest
+
+    pytest.importorskip("sklearn")
+    from sklearn.tree import DecisionTreeClassifier
+
+    X = [[1, 0], [1, 0], [1, 0], [1, 0], [0, 0], [0, 0]]
+    y = [1, 1, 1, 1, 0, 0]
+    clf = DecisionTreeClassifier(max_depth=1, random_state=0).fit(X, y)
+    path, purity, support = dg.best_positive_path(
+        clf.tree_, ["transport=splice", "callable=a.b"])
+    assert path == ["transport=splice"]
+    assert purity == 1.0 and support == 4

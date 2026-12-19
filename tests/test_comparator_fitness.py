@@ -200,6 +200,29 @@ class TestNoveltyTrackerAndGreybox(unittest.TestCase):
         self.assertEqual(fc.scanner_stats, {})
         self.assertEqual(fc.flagged_callables, {})
 
+    def test_template_sinks_are_weighted_but_default_view_stays_registry_only(self):
+        """Template families' sinks share the weight table for guided sampling.
+
+        The default get_callable_weights() keeps the gadget family's register-
+        only distribution, while include_template=True exposes template sinks
+        such as the codeop chain so fitness can reinforce them.
+        """
+        from pipeline.templates import TEMPLATE_FAMILY_SINKS
+        fc = self._controller()
+        default = fc.get_callable_weights()
+        full = fc.get_callable_weights(include_template=True)
+        self.assertIn(("os", "system"), default)
+        self.assertNotIn(("codeop", "compile_command"), default)
+        self.assertIn(("codeop", "compile_command"), full)
+        for sinks in TEMPLATE_FAMILY_SINKS.values():
+            for sink in sinks:
+                self.assertIn(sink, full)
+        # Reinforcement reaches template sinks as well.
+        before = fc.weights[("codeop", "compile_command")]
+        fc.update([{"callable": ("codeop", "compile_command"),
+                    "fitness": 10.0, "evaded_all": True, "valid": True}])
+        self.assertGreater(fc.weights[("codeop", "compile_command")], before)
+
 
 if __name__ == "__main__":
     unittest.main()

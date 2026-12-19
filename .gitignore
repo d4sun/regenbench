@@ -32,6 +32,8 @@ real_benign_corpus/oracle_negative/
 data/regenbench_campaign.db
 data/regenbench_feedback_off.db
 data/regenbench_shadowpickle_fixed.db
+data/regenbench_feedback_ablation.db
+data/regenbench_novel_bypass.db
 data/campaign_results.db
 
 # Crawl progress log (regenerable)

@@ -27,9 +27,18 @@ SCANNERS: dict[str, dict] = {
     # raw pickle (.pkl) inputs. See containers/fickling/wrapper.py.
     "fickling": {"image": "regenbench/fickling", "kind": "panel", "exts": {".pkl"}},
     "modeltracer": {"image": "regenbench/modeltracer", "kind": "panel", "exts": {".pkl", ".pt", ".pth", ".bin"}},
+    # T8/WS4 independent held-out scanner: PickleSentry v0.6.0 (static
+    # disassembly, external to the PickleScan+ModelScan core panel and not
+    # used for attack tuning). Routed to torch/pickle artifacts.
+    "picklesentry": {"image": "regenbench/picklesentry", "kind": "panel", "exts": {".pkl", ".pt", ".pth", ".bin"}},
     "dynahug": {"image": "regenbench/dynahug", "kind": "oracle", "exts": {".pt", ".pth", ".bin"}, "mount_only_pt": True},
     "ggufref": {"image": "regenbench/gguf", "kind": "oracle", "exts": {".gguf"}, "mount_only_gguf": True},
 }
+
+# Scanners not used to tune the generator or the core two-scanner torch
+# panel (PickleScan + ModelScan). They are reported as independent held-out
+# scanners in the evaluation table.
+INDEPENDENT_SCANNERS = {"picklesentry"}
 
 # Artifact formats sent to the behavioral oracle. The DynaHug oracle (T0.7)
 # deserializes torch checkpoints; non-torch inputs cannot be loaded and so

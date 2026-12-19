@@ -96,7 +96,7 @@ def run_parallel_ablation(
     candidates_per_round: int = 20,
     db: str = "data/regenbench_campaign.db",
     backend: str = "podman",
-    seed_corpus_dir: str = "real_benign_corpus/all",
+    seed_corpus_dir: str = "real_benign_corpus/all_pt",
     seed_cluster: str = "text-generation",
     attack_families: str = "gadget,overwritten,external,indirect_chain,pypi_injected",
     oracle_model_dir: str = "real_benign_corpus/oracle-calibrated/current",
@@ -213,7 +213,7 @@ def main():
     ap.add_argument("--fitness-modes", nargs="+", default=["current", "oracle_aware", "oracle_dominant"])
     ap.add_argument("--db", default="data/regenbench_campaign.db")
     ap.add_argument("--backend", choices=["podman", "docker"], default="docker")
-    ap.add_argument("--seed-corpus-dir", default="real_benign_corpus/all")
+    ap.add_argument("--seed-corpus-dir", default="real_benign_corpus/all_pt")
     ap.add_argument("--seed-cluster", default="text-generation")
     ap.add_argument("--attack-families", default="gadget,overwritten,external,indirect_chain,pypi_injected")
     ap.add_argument("--oracle-model-dir", default="real_benign_corpus/oracle-calibrated/current")

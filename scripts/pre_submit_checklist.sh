@@ -52,7 +52,7 @@ load_registry()
 from pipeline.opcodes import parse_pickle
 from pipeline.registry import is_dangerous
 import zipfile, io
-files=glob.glob('real_benign_corpus/all/*.bin')
+files=glob.glob('real_benign_corpus/all_pt/*.bin')
 danger=0; admitted=0
 for fp in files:
     try:
@@ -67,5 +67,5 @@ for fp in files:
     except Exception: pass
 print(f'{len(files)} files, dangerous={danger}, is_admitted={admitted}')
 ")"
-echo "NOTE: full Docker panel: python3 scripts/run_evaluation_suite.py --corpus-dir real_benign_corpus/all --panel-scanners picklescan,modelscan,fickling,modeltracer --oracle strace"
+echo "NOTE: full Docker panel: python3 scripts/run_evaluation_suite.py --corpus-dir real_benign_corpus/all_pt --panel-scanners picklescan,modelscan,fickling,modeltracer --oracle strace"
 echo "=== ALL CHECKS PASSED ==="

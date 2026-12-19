@@ -32,7 +32,8 @@ from pipeline.defense import ModelDefense, DefenseVerdict  # noqa: E402
 from pipeline.monitor import LoadTimeMonitor  # noqa: E402
 from pipeline.repair import ModelRepair  # noqa: E402
 from pipeline.gguf_tools import GGUF_ATTACKS, GGUF_ATTACK_LABELS, generate_candidate_gguf, benign_gguf  # noqa: E402
-from pipeline.generator import CandidateGenerator  # noqa: E402
+from pipeline.generator import CandidateGenerator
+from pipeline.payloads import choose_payload  # noqa: E402
 from pipeline.runner import Runner, Config  # noqa: E402
 from pipeline.scanners import SCANNERS, build_images, run_scan  # noqa: E402
 from pipeline.templates import FAMILY_LABELS  # noqa: E402
@@ -61,7 +62,7 @@ def generate_candidates(seed: bytes, out_dir: str, backend: str) -> list[dict]:
     manifest = []
     for family in ATTACK_FAMILIES:
         trigger = os.path.join(tmp, f"trig_{family}.txt")
-        payload = f"with open({trigger!r}, 'w') as f: f.write('1')"
+        payload_kind, payload = choose_payload(random, trigger)
         try:
             cand = generator.generate_candidate_pt(
                 benign_pt_bytes=seed,
