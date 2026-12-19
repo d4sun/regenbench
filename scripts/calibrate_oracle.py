@@ -193,6 +193,11 @@ def main() -> int:
         blank_res = collect_trace(args.backend, image_full, blank_path, args.timeout, args.format)
         if blank_res and blank_res.get("counts"):
             blank_counts = blank_res["counts"]
+            # Save it next to the model: the oracle wrapper subtracts this same baseline at
+            # inference, so without this file scores are computed on different features.
+            os.makedirs(args.out, exist_ok=True)
+            with open(os.path.join(args.out, "blank_baseline.json"), "w") as bf:
+                json.dump(blank_counts, bf, indent=1)
             print(f"[calibrate-oracle] blank baseline: {len(blank_counts)} syscalls, e.g. {list(blank_counts.items())[:3]}")
         else:
             print("[calibrate-oracle] blank baseline failed, using raw counts")

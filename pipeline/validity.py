@@ -18,6 +18,18 @@ import time
 from typing import Any
 
 
+
+def _trigger_mount(trigger_file: str, z: bool = True) -> list[str]:
+    """Mount the trigger directory into the sandbox at its own host path.
+
+    Payloads write to the absolute trigger path baked into the candidate, so
+    the container must see that exact path for the host poll to succeed.
+    """
+    d = os.path.dirname(os.path.abspath(trigger_file))
+    os.makedirs(d, exist_ok=True)
+    return ["-v", f"{d}:{d}" + (":z" if z else "")]
+
+
 def _trigger_exists(path: str, wait: float = 5.0) -> bool:
     """Poll for the sentinel file.
 
@@ -156,13 +168,13 @@ assert obj is not None
 """
             cmd = [
                 self.backend, "run", "--rm",
-                "-v", f"{host_dir}:/tmp:z",
+                "-v", f"{host_dir}:/tmp:z", *_trigger_mount(trigger_file),
                 self.image, "python3.13", "-c", container_script,
             ]
             retry_cmd = [
                 self.backend, "run", "--rm",
                 "--security-opt", "label=disable",
-                "-v", f"{host_dir}:/tmp",
+                "-v", f"{host_dir}:/tmp", *_trigger_mount(trigger_file, z=False),
                 self.image, "python3.13", "-c", container_script,
             ]
             try:
@@ -230,13 +242,13 @@ assert isinstance(obj, dict)
 """
             cmd = [
                 self.backend, "run", "--rm",
-                "-v", f"{temp_dir}:/tmp:z",
+                "-v", f"{temp_dir}:/tmp:z", *_trigger_mount(trigger_file),
                 self.image, "python3.13", "-c", container_script
             ]
             retry_cmd = [
                 self.backend, "run", "--rm",
                 "--security-opt", "label=disable",
-                "-v", f"{temp_dir}:/tmp",
+                "-v", f"{temp_dir}:/tmp", *_trigger_mount(trigger_file, z=False),
                 self.image, "python3.13", "-c", container_script
             ]
 
