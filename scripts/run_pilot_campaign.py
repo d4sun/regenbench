@@ -23,6 +23,7 @@ import yaml
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pipeline.generator import CandidateGenerator
+from pipeline.payloads import choose_payload
 from pipeline.runner import Runner, Config
 from pipeline.validity import ValidityOracle
 from pipeline.plausibility import PlausibilityOracle
@@ -34,6 +35,9 @@ from pipeline.feedback import CoverageTracker, FeedbackController
 from pipeline.corpus_manager import export_bypasses
 from pipeline.registry import load_registry
 from pipeline.templates import PT_FAMILIES, FAMILY_LABELS
+from pipeline.module_plausibility import ModulePathConstraint
+
+MODULE_CONSTRAINT_PATH = "data/module_plausibility.json"
 
 
 def _default_scanners(panel: list[str], oracle: list[str]) -> list[str]:
@@ -51,6 +55,9 @@ def main(argv: list[str] | None = None) -> int:
                          "equivalent to REGENBENCH_VALIDITY_DEBUG=1)")
     ap.add_argument("--resume", default=None, metavar="RUN_ID",
                     help="resume a previously interrupted campaign run_id (skips completed rounds)")
+    ap.add_argument("--base-checkpoint", default=None,
+                    help="override campaign.base_checkpoint from the config "
+                         "(e.g. ci/corpus/torch/benign/benign.pt in CI)")
     ap.add_argument("--attack-families", default=",".join(PT_FAMILIES),
                     help="comma-separated seed PT attack families to sample across "
                          f"(default: {','.join(PT_FAMILIES)})")
@@ -80,9 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     timeout_seconds = cfg.get("timeout_seconds", 120)
     time_budget_hours = cfg.get("time_budget_hours", 24)
     base_checkpoint = cfg.get("base_checkpoint", "ci/corpus/torch/benign/benign.pt")
+    if args.base_checkpoint:
+        base_checkpoint = args.base_checkpoint
 
     # The task cluster is the cluster directory of the seed checkpoint, e.g.
-    # real_benign_corpus/all/<cluster>/<model>/<file>. Falls back to the config
+    # real_benign_corpus/all_pt/<cluster>/<model>/<file>. Falls back to the config
     # value or a default when the path is not under the corpus layout.
     task_cluster = cfg.get("task_cluster", "text-generation")
     norm_path = os.path.normpath(base_checkpoint)
@@ -132,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     plausibility = PlausibilityOracle(oracle_val)
     tracker = CoverageTracker(args.db, run_id=run_id)
     controller = FeedbackController()
+    module_constraint = None
+    if os.path.exists(MODULE_CONSTRAINT_PATH):
+        with open(MODULE_CONSTRAINT_PATH) as f:
+            module_constraint = ModulePathConstraint.from_json(f.read())
 
     families = [f.strip() for f in args.attack_families.split(",") if f.strip()]
     unknown = set(families) - set(PT_FAMILIES)
@@ -192,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
                     chosen_callable = None
 
                 trigger_file = os.path.join(trigger_temp, f"trigger_{r}_{i}.txt")
-                payload = f"with open('{trigger_file}', 'w') as f: f.write('1')"
+                payload_kind, payload = choose_payload(random, trigger_file)
 
                 cand_bytes = None
                 for _attempt in range(5):
@@ -221,7 +234,8 @@ def main(argv: list[str] | None = None) -> int:
                 with open(cand_path, "wb") as f:
                     f.write(cand_bytes)
 
-                candidates.append((cand_path, cand_bytes, chosen_callable, trigger_file, attack_family))
+                candidates.append((cand_path, cand_bytes, chosen_callable, trigger_file,
+                                   attack_family, payload_kind))
 
             # 2. Run scanners and dynahug oracle
             config = Config(backend="docker", tag=":latest", max_workers=concurrency_limit,
@@ -240,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
             bypasses_cnt = 0
             valid_cnt = 0
 
-            for filepath, cand_bytes, chosen_callable, trigger_file, attack_family in candidates:
+            for filepath, cand_bytes, chosen_callable, trigger_file, attack_family, payload_kind in candidates:
                 cand_results = results_by_file.get(filepath, [])
 
                 is_valid = plausibility.confirm(cand_bytes, trigger_file)
@@ -273,11 +287,17 @@ def main(argv: list[str] | None = None) -> int:
                     bypasses_cnt += 1
 
                 cand_id = hashlib.md5(filepath.encode("utf-8")).hexdigest()
+                plausible_flag = None
+                if module_constraint is not None:
+                    _flag = module_constraint.is_artifact_plausible(cand_bytes)
+                    plausible_flag = None if _flag is None else int(_flag)
                 log_candidate(args.db, cand_id, filepath, source="pilot",
                               round_num=r, seed_model=base_checkpoint,
                               mutation_template=FAMILY_LABELS[attack_family],
-                              campaign_type="guided", run_id=run_id)
-                log_fitness(args.db, cand_id, fit_score, is_valid)
+                              campaign_type="guided", run_id=run_id,
+                              plausible=plausible_flag, payload_kind=payload_kind)
+                log_fitness(args.db, cand_id, fit_score, is_valid,
+                            plausible=plausible_flag)
 
                 round_results.append({
                     "callable": chosen_callable,

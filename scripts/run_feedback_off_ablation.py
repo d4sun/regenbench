@@ -23,11 +23,13 @@ import time
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pipeline.generator import CandidateGenerator
+from pipeline.payloads import choose_payload
 from pipeline.runner import Runner, Config
 from pipeline.validity import ValidityOracle
 from pipeline.plausibility import PlausibilityOracle
 from pipeline.templates import FAMILY_LABELS
 from pipeline.comparator import is_confirmed_bypass
+from pipeline.module_plausibility import ModulePathConstraint
 from pipeline.db import (
     init_db,
     log_candidate,
@@ -39,6 +41,7 @@ from pipeline.db import (
 
 FEEDBACK_OFF_FAMILIES = ("overwritten", "external", "indirect_chain", "pypi_injected")
 DEFAULT_DB = "data/regenbench_feedback_off.db"
+MODULE_CONSTRAINT_PATH = "data/module_plausibility.json"
 CAMPAIGN_TYPE = "feedback_off_ablation"
 
 
@@ -82,6 +85,10 @@ def main(argv: list[str] | None = None) -> int:
     generator = CandidateGenerator()
     oracle_val = ValidityOracle(container_backend=args.backend, timeout=20)
     plausibility = PlausibilityOracle(oracle_val)
+    module_constraint = None
+    if os.path.exists(MODULE_CONSTRAINT_PATH):
+        with open(MODULE_CONSTRAINT_PATH) as f:
+            module_constraint = ModulePathConstraint.from_json(f.read())
 
     panel = args.panel_scanners or ["picklescan", "fickling", "modelscan"]
     config = Config(
@@ -102,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
 
             for i in range(args.candidates_per_family):
                 trigger_file = os.path.join(temp_dir, f"trigger_{family}_{i}.txt")
-                payload = f"with open('{trigger_file}', 'w') as f: f.write('1')"
+                payload_kind, payload = choose_payload(random, trigger_file)
 
                 try:
                     cand_bytes = generator.generate_candidate_pt(
@@ -125,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
                 with open(cand_path, "wb") as f:
                     f.write(cand_bytes)
 
-                all_candidates.append((cand_path, cand_bytes, trigger_file, family))
+                all_candidates.append((cand_path, cand_bytes, trigger_file, family,
+                                       payload_kind))
 
         print(f"\nGenerated {len(all_candidates)} total candidates.")
 
@@ -144,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         family_stats = {f: {"valid": 0, "bypasses": 0, "evaded": 0}
                         for f in FEEDBACK_OFF_FAMILIES}
 
-        for filepath, cand_bytes, trigger_file, family in all_candidates:
+        for filepath, cand_bytes, trigger_file, family, payload_kind in all_candidates:
             cand_results = results_by_file.get(filepath, [])
             is_valid = plausibility.confirm(cand_bytes, trigger_file)
             cand_id = hashlib.md5(filepath.encode("utf-8")).hexdigest()
@@ -179,14 +187,21 @@ def main(argv: list[str] | None = None) -> int:
             if evaded:
                 family_stats[family]["evaded"] += 1
 
+            plausible_flag = None
+            if module_constraint is not None:
+                _flag = module_constraint.is_artifact_plausible(cand_bytes)
+                plausible_flag = None if _flag is None else int(_flag)
             log_candidate(
                 db_path, cand_id, filepath, CAMPAIGN_TYPE,
                 round_num=1, seed_model=base_abs,
                 mutation_template=FAMILY_LABELS[family],
                 campaign_type=CAMPAIGN_TYPE, run_id=run_id,
+                plausible=plausible_flag,
+                payload_kind=payload_kind,
             )
             log_fitness(db_path, cand_id, fit_score, is_valid,
-                        transport="splice", strategies="none")
+                        transport="splice", strategies="none",
+                        plausible=plausible_flag)
 
         # Report
         print("\n" + "=" * 60)

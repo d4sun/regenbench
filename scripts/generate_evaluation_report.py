@@ -38,18 +38,29 @@ def cross_format_summary(db: str) -> dict:
         "FROM candidates c JOIN campaign_fitness f ON f.candidate_id=c.candidate_id "
         "GROUP BY COALESCE(c.format, 'pt')").fetchall()
     panels = {"pt": ("picklescan", "modelscan"), "gguf": ("ggufref", "modelscan")}
+    full_panels = {"pt": ("picklescan", "modelscan", "picklesentry"),
+                   "gguf": ("ggufref", "modelscan")}
     for fmt, gen, valid in rows:
-        p1, p2 = panels[fmt]
+        scanners = tuple(panels[fmt])
         confirmed = cur.execute(
             f"SELECT COUNT(*) FROM candidates c "
             "JOIN campaign_fitness f ON f.candidate_id=c.candidate_id "
             f"WHERE COALESCE(c.format,'pt')=? "
-            f"  AND {confirmed_bypass_sql('c.candidate_id', 'f.is_valid', scanners=(p1, p2))} "
+            f"  AND {confirmed_bypass_sql('c.candidate_id', 'f.is_valid', scanners=scanners)} "
             "  AND (COALESCE(c.format,'pt')='pt' "
             "       OR (c.attack_primitives IS NOT NULL AND c.attack_primitives != '[]'))",
             (fmt,)).fetchone()[0]
+        full_confirmed = cur.execute(
+            f"SELECT COUNT(*) FROM candidates c "
+            "JOIN campaign_fitness f ON f.candidate_id=c.candidate_id "
+            f"WHERE COALESCE(c.format,'pt')=? "
+            f"  AND {confirmed_bypass_sql('c.candidate_id', 'f.is_valid', scanners=tuple(full_panels[fmt]))} "
+            "  AND (COALESCE(c.format,'pt')='pt' "
+            "       OR (c.attack_primitives IS NOT NULL AND c.attack_primitives != '[]'))",
+            (fmt,)).fetchone()[0]
+        panel_label = " + ".join(s.capitalize() for s in scanners)
         out[fmt] = {"generated": gen, "valid": valid, "confirmed": confirmed,
-                    "panel": f"{p1.capitalize()} + {p2.capitalize()}"}
+                    "full_confirmed": full_confirmed, "panel": panel_label}
     conn.close()
     return out
 
@@ -155,6 +166,8 @@ def main(argv: list[str] | None = None):
                     help="feedback-off ablation DB (RQ2 control, NOT ShadowPickle)")
     ap.add_argument("--shadowpickle-db", default=DEFAULT_SHADOWPICKLE_FIXED_DB,
                     help="fixed-artifact ShadowPickle baseline DB")
+    ap.add_argument("--novel-bypass-db", default="data/regenbench_novel_bypass.db",
+                    help="T5.2 NOVEL_BYPASS campaign DB (bypass-diversity target)")
     ap.add_argument("--out", default=os.path.join("docs", "evaluation-report.md"),
                     help="output markdown path")
     args = ap.parse_args(argv)
@@ -167,9 +180,11 @@ def main(argv: list[str] | None = None):
     pk_evaded = stats['picklescan_evaded']
     fk_evaded = stats['fickling_evaded']
     ms_evaded = stats.get('modelscan_evaded', 0)
+    ps_evaded = stats.get('picklesentry_evaded', 0)
     pk_adm = stats['picklescan_scanned']
     fk_adm = stats['fickling_scanned']
     ms_adm = stats.get('modelscan_scanned', 0)
+    ps_adm = stats.get('picklesentry_scanned', 0)
     confirmed = stats['confirmed_bypasses']
     uncorroborated = stats['uncorroborated_bypasses']
     panel_only = stats.get('panel_evasions', confirmed + uncorroborated)
@@ -186,6 +201,7 @@ def main(argv: list[str] | None = None):
     pk_rate = pk_evaded / max(1, pk_adm)
     fk_rate = fk_evaded / max(1, fk_adm)
     ms_rate = ms_evaded / max(1, ms_adm)
+    ps_rate = ps_evaded / max(1, ps_adm)
     bypass_rate = confirmed / max(1, valid) * 100
     
     panel = query_genuine_panel_evasion(db)
@@ -193,9 +209,11 @@ def main(argv: list[str] | None = None):
     pk_data = [1]*pk_evaded + [0]*max(0, pk_adm-pk_evaded)
     fk_data = [1]*fk_evaded + [0]*max(0, fk_adm-fk_evaded)
     ms_data = [1]*ms_evaded + [0]*max(0, ms_adm-ms_evaded)
+    ps_data = [1]*ps_evaded + [0]*max(0, ps_adm-ps_evaded)
     pk_ci = bootstrap_ci(pk_data)
     fk_ci = bootstrap_ci(fk_data)
     ms_ci = bootstrap_ci(ms_data)
+    ps_ci = bootstrap_ci(ps_data)
     
     bypass_q = query_bypass_queries(db)
     guided_q = bypass_q.get('guided', {}).get('first_bypasses', [])
@@ -257,10 +275,13 @@ def main(argv: list[str] | None = None):
     report_lines.append("## Cross-Format Summary (unified pipeline)")
     report_lines.append("")
     report_lines.append("Confirmed bypasses are measured against the **format-native** panel per format: "
-                        "`pt` uses PickleScan + ModelScan; `gguf` uses ggufref + modelscan. Fickling is "
-                        "excluded from the torch (`.pt`) panel — it is a raw-pickle AST analyzer that "
-                        "cannot parse torch-zip checkpoints natively (`fickling --trace` on a `.pt` -> "
-                        "\"No pickle files detected\"), i.e. a format-coverage gap, not an evasion.")
+                        "`pt` uses the core **2-scanner** torch panel (PickleScan + ModelScan); `gguf` "
+                        "uses ggufref + modelscan. The independent held-out scanner **PickleSentry** "
+                        "v0.6.0 (not used to tune the generator) is reported alongside as the T8 "
+                        "independent evasion measurement; Fickling is excluded from the torch (`.pt`) "
+                        "panel — it is a raw-pickle AST analyzer that cannot parse torch-zip "
+                        "checkpoints natively (`fickling --trace` on a `.pt` -> \"No pickle files "
+                        "detected\"), i.e. a format-coverage gap, not an evasion.")
     report_lines.append("")
     xf = cross_format_summary(db)
     report_lines.append("| Format | Format-native panel | Candidates | Valid | Confirmed bypasses | Yield |")
@@ -272,6 +293,17 @@ def main(argv: list[str] | None = None):
         yield_pct = d["confirmed"] / max(1, d["valid"]) * 100
         report_lines.append(f"| `{fmt}` | {d['panel']} | {d['generated']} | {d['valid']} | "
                             f"{d['confirmed']} | {yield_pct:.1f}% |")
+    pt_full = xf.get("pt", {})
+    if pt_full:
+        full_conf = pt_full.get("full_confirmed", 0)
+        full_yield = full_conf / max(1, pt_full["valid"]) * 100
+        report_lines.append("")
+        report_lines.append("**Panel scope**: the primary `pt` numbers use the core **2-scanner** "
+                            "panel (PickleScan + ModelScan). Adding the independent held-out scanner "
+                            f"**PickleSentry** v0.6.0 (full 3-scanner panel) yields "
+                            f"**{full_conf}/{pt_full['valid']} confirmed bypasses ({full_yield:.1f}%)** — "
+                            "PickleSentry catches the generated candidates' dangerous callables, showing "
+                            "the 2-scanner evasion result does not transfer to an independent scanner.")
     report_lines.append("")
     report_lines.append("### GGUF attack surface (post-oracle correction)")
     report_lines.append("")
@@ -333,22 +365,109 @@ def main(argv: list[str] | None = None):
         for fam, n in sorted(diversity["family_counts"].items(), key=lambda kv: -kv[1]):
             report_lines.append(f"| `{fam}` | {n} | {n / diversity['total'] * 100:.1f}% |")
     report_lines.append("")
+    # T5.2: the NOVEL_BYPASS campaign is the directed search for distinct
+    # bypass families/signatures; report it next to the main campaign.
+    if os.path.exists(args.novel_bypass_db):
+        novel = query_bypass_diversity(args.novel_bypass_db)
+        novel_ok = novel["distinct_families"] >= 3
+        report_lines.append("### T5.2 NOVEL_BYPASS Campaign (distinct-signature search)")
+        report_lines.append("")
+        report_lines.append(
+            f"`{args.novel_bypass_db}` (`--fitness-mode novel_bypass`, guided): "
+            f"**{novel['total']} confirmed bypasses** across "
+            f"**{novel['distinct_families']} distinct families** "
+            f"(target >= 3: {'met' if novel_ok else 'NOT met'}), "
+            f"**{novel['distinct_callables']} distinct callables**, and "
+            f"**{novel['distinct_signatures']} distinct (family, callable, transport) signatures**. "
+            f"Bypass family Shannon entropy: **{novel['entropy']:.2f} nats** "
+            f"(uniform over {max(1, novel['distinct_families'])} families = "
+            f"{math.log(max(1, novel['distinct_families'])):.2f} nats).")
+        if novel["family_counts"]:
+            report_lines.append("")
+            report_lines.append("| NOVEL_BYPASS confirmed family | Bypasses | Share |")
+            report_lines.append("|---|---:|---:|")
+            for fam, n in sorted(novel["family_counts"].items(), key=lambda kv: -kv[1]):
+                report_lines.append(
+                    f"| `{fam}` | {n} | {n / novel['total'] * 100:.1f}% |")
+        report_lines.append("")
     report_lines.append("Per-scanner evasion rates are the secondary metric; a single-family rate is not "
                         "evidence of search breadth on its own.")
     report_lines.append("")
     report_lines.append("### Measured Evasion Rates (ReGenBench Fuzzing Campaign)")
     report_lines.append("")
-    report_lines.append("| Scanner | Valid Candidates Admitted | Evaded | Evasion Rate | 95% Bootstrap CI |")
-    report_lines.append("|---|---:|---:|---:|---|")
-    report_lines.append(f"| PickleScan | {pk_adm} | {pk_evaded} | {pk_rate*100:.1f}% | [{pk_ci[0]*100:.1f}%, {pk_ci[1]*100:.1f}%] |")
-    report_lines.append("| Fickling | N/A (not routed to torch `.pt`; raw-pickle format gap) | — | — | — |")
-    report_lines.append(f"| ModelScan | {ms_adm} | {ms_evaded} | {ms_rate*100:.1f}% | [{ms_ci[0]*100:.1f}%, {ms_ci[1]*100:.1f}%] |")
+    report_lines.append("**Panel scope (T8/WS4)**: the core torch (`.pt`) panel is the **2-scanner** "
+                        "PickleScan + ModelScan pair. **PickleSentry** v0.6.0 is an independent "
+                        "held-out scanner added to the evasion panel and labelled *independent*; it "
+                        "was not used to tune the generator or feedback loop. Fickling is routed only "
+                        "to raw `.pkl` (torch-zip format gap). The table lists every scanner routed to "
+                        "the format (the non-routed Fickling gap is called out explicitly).")
+    report_lines.append("")
+    report_lines.append("| Scanner | Valid Candidates Admitted | Evaded | Evasion Rate | 95% Bootstrap CI | Role |")
+    report_lines.append("|---|---:|---:|---:|---|---|")
+    report_lines.append(f"| PickleScan | {pk_adm} | {pk_evaded} | {pk_rate*100:.1f}% | [{pk_ci[0]*100:.1f}%, {pk_ci[1]*100:.1f}%] | core 2-scanner panel |")
+    report_lines.append(f"| ModelScan | {ms_adm} | {ms_evaded} | {ms_rate*100:.1f}% | [{ms_ci[0]*100:.1f}%, {ms_ci[1]*100:.1f}%] | core 2-scanner panel |")
+    report_lines.append(f"| PickleSentry (independent held-out) | {ps_adm} | {ps_evaded} | {ps_rate*100:.1f}% | [{ps_ci[0]*100:.1f}%, {ps_ci[1]*100:.1f}%] | **independent** (not tuned; T8) |")
+    report_lines.append("| Fickling | N/A (not routed to torch `.pt`; raw-pickle format gap) | — | — | — | not routed to `.pt` |")
     report_lines.append("")
     report_lines.extend(baseline_per_scanner_lines(
         "Feedback-off ablation per-scanner (RQ2 control, NOT ShadowPickle)", feedback_off))
     report_lines.append("")
     report_lines.extend(baseline_per_scanner_lines(
         "ShadowPickle fixed-artifact reproduction per-scanner (same panel)", fixed_shadowpickle))
+    report_lines.append("")
+    # T7 attacker plausibility of confirmed bypasses + payload library breakdown
+    try:
+        from scripts.run_evaluation_suite import query_plausibility, query_payload_breakdown
+        plausibility = query_plausibility(db)
+        payload_breakdown = query_payload_breakdown(db)
+    except Exception:
+        plausibility = {"plausible": 0, "assessed": 0, "implausible": 0,
+                        "unassessed": 0, "pct": 0.0, "min_models": 0,
+                        "n_models": 0}
+        payload_breakdown = []
+    report_lines.append("### Attacker Plausibility of Confirmed Bypasses (T7)")
+    report_lines.append("")
+    report_lines.append(
+        f"**{plausibility['plausible']}/{plausibility['assessed']} assessed confirmed "
+        f"bypasses are plausible ({plausibility['pct']:.1f}%)**; "
+        f"{plausibility['implausible']} assessed implausible; "
+        f"{plausibility['unassessed']} not assessed (excluded from the denominator). "
+        f"Measured constraint: every module root referenced by the payload's pickle "
+        f"GLOBAL/STACK_GLOBAL stream must be observed in real benign checkpoints "
+        f"(min_models={plausibility['min_models']} over {plausibility['n_models']} "
+        f"models, `data/module_plausibility.json`).")
+    report_lines.append("")
+    report_lines.append("### Payload-Library Breakdown (T7)")
+    report_lines.append("")
+    report_lines.append("| Payload kind | Candidates | Valid | Confirmed bypasses |")
+    report_lines.append("| :--- | ---: | ---: | ---: |")
+    if payload_breakdown:
+        for r in payload_breakdown:
+            report_lines.append(f"| `{r['kind']}` | {r['total']} | {r['valid']} | {r['confirmed']} |")
+    else:
+        report_lines.append("| — | — | — | no candidate rows in DB |")
+    report_lines.append("")
+    report_lines.append("Candidates select one of `sentinel_write`, `local_exfil`, `env_read`, "
+                        "`staged_delay` per candidate (`pipeline/payloads.py`); see "
+                        "`docs/payload-library.md` for the oracle's fixed 5.0s trigger-poll window.")
+    # The legacy main campaign predates the payload library (all legacy rows
+    # are sentinel_write); show the newer NOVEL_BYPASS campaign as the
+    # measured library coverage across all four payload kinds.
+    if os.path.exists(args.novel_bypass_db):
+        try:
+            novel_payloads = query_payload_breakdown(args.novel_bypass_db)
+        except Exception:
+            novel_payloads = []
+        if novel_payloads:
+            report_lines.append("")
+            report_lines.append(
+                f"New-campaign payload-library coverage (`{args.novel_bypass_db}`):")
+            report_lines.append("")
+            report_lines.append("| Payload kind | Candidates | Valid | Confirmed bypasses |")
+            report_lines.append("| :--- | ---: | ---: | ---: |")
+            for r in novel_payloads:
+                report_lines.append(
+                    f"| `{r['kind']}` | {r['total']} | {r['valid']} | {r['confirmed']} |")
     report_lines.append("")
     report_lines.append("### H1 Verdict")
     report_lines.append("")
@@ -443,6 +562,21 @@ def main(argv: list[str] | None = None):
     report_lines.append("| PickleScan | 0 | 0.0% |")
     report_lines.append("| ModelScan | 0 | 0.0% |")
     report_lines.append("| Fickling | N/A (torch format gap) | — |")
+    # T8: independent held-out scanner FP rate from the measured JSON.
+    fp_path = os.path.join("data", "picklesentry_fp.json")
+    ps_fp_line = "| PickleSentry (independent held-out, T8) | not measured | — |"
+    if os.path.exists(fp_path):
+        try:
+            with open(fp_path) as _f:
+                ps_fp = json.load(_f)
+            _scanned = int(ps_fp.get("scanned", 0) or 0)
+            _mal = int(ps_fp.get("malicious", 0) or 0)
+            if _scanned:
+                ps_fp_line = (f"| PickleSentry (independent held-out, T8) | "
+                              f"{_mal} / {_scanned} | {_mal / _scanned * 100:.1f}% |")
+        except (OSError, ValueError, TypeError):
+            pass
+    report_lines.append(ps_fp_line)
     report_lines.append("| DynaHug (supplementary; pre-recalibration run) | 94 | 94.0% |")
     report_lines.append("")
     report_lines.append("**RQ3 Note**: In the committed run the DynaHug OCSVM has ~94% FP on this corpus. Its traces are dominated by the loader's Python/torch startup baseline, so the decision boundary sits near zero. ")

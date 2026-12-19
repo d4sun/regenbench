@@ -28,7 +28,7 @@ tiers:
 
 corpus:
   # Directory populated by scripts/crawl_benign.py (real HuggingFace weights).
-  root: "real_benign_corpus/all"
+  root: "real_benign_corpus/all_pt"
   # Views (hard links) split by DynaHug decision score, built by
   # scripts/organize_corpus.py. These are for *seed selection only*; the RQ3 FP
   # study always scans the full `all/` population.
@@ -47,6 +47,9 @@ oracle_validation:
   image: "regenbench/dynahug"
 
 campaign:
+  # Fixed master seed used by scripts/run_full_process.sh (the one-command
+  # regeneration) for the guided/unguided campaigns and differential run.
+  master_seed: 42
   # Real task-cluster seed (text-generation) rather than the synthetic toy
   # checkpoint, so the bounded pilot matches the Phase-1 methodology
   # ("benign Hugging Face models, one task cluster"). The runner's

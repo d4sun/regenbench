@@ -415,6 +415,20 @@ class FeedbackController:
         # non-armable sinks cannot carry the inline payload, so selecting them
         # would waste campaign budget on candidates that can never trigger).
         self.callables = [(entry.module, entry.name) for entry in get_armable_entries()]
+        # Template families (shadowpickle_*) diversify their sink over
+        # TEMPLATE_FAMILY_SINKS; include those in the shared weight table so
+        # fitness/rule feedback also reinforces or penalizes template sinks.
+        # `_registry_callable_set` preserves the registry-only gadget pool
+        # for callers of get_callable_weights() (default behaviour).
+        self._registry_callable_set = set(self.callables)
+        try:
+            from pipeline.templates import TEMPLATE_FAMILY_SINKS
+            for sinks in TEMPLATE_FAMILY_SINKS.values():
+                for c in sinks:
+                    if c not in self.callables:
+                        self.callables.append(c)
+        except Exception:
+            pass
         # Equal initial weighting
         self.weights = {c: 1.0 for c in self.callables}
         
@@ -446,12 +460,21 @@ class FeedbackController:
         self.scanner_stats: dict[str, dict[str, int]] = {}
         self.flagged_callables: dict[tuple[str, str], int] = {}
 
-    def get_callable_weights(self) -> dict[tuple[str, str], float]:
-        """Return the current normalized weights for dangerous callables."""
-        total = sum(self.weights.values())
+    def get_callable_weights(self, include_template: bool = False) -> dict[tuple[str, str], float]:
+        """Return the current normalized weights for dangerous callables.
+
+        Defaults to the registry armable callables (gadget family); pass
+        ``include_template=True`` to include TEMPLATE_FAMILY_SINKS used by
+        template families.
+        """
+        keys = [
+            c for c in self.callables
+            if include_template or c in self._registry_callable_set
+        ]
+        total = sum(self.weights.get(c, 0.0) for c in keys)
         if total <= 0.0:
-            return {c: 1.0 / len(self.callables) for c in self.callables}
-        return {c: w / total for c, w in self.weights.items()}
+            return {c: 1.0 / len(keys) for c in keys}
+        return {c: self.weights.get(c, 0.0) / total for c in keys}
 
     def get_family_weights(self) -> dict[str, float]:
         """Return the current normalized weights for attack families."""

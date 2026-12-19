@@ -13,7 +13,7 @@ This is the harness behind the staged experiment:
 
 Usage:
     PYTHONPATH=.:.pip_deps python3 scripts/run_fuzzing_campaign.py \
-        --base-checkpoint real_benign_corpus/all/.../pytorch_model.bin \
+        --base-checkpoint real_benign_corpus/all_pt/.../pytorch_model.bin \
         --mode guided --rounds 5 --candidates-per-round 20 \
         --replicate 1 --db data/regenbench_campaign.db \
         --backend docker
@@ -55,6 +55,11 @@ from pipeline.templates import FAMILIES, PT_FAMILIES, FAMILY_LABELS, GGUF_FAMILI
 from pipeline.shelf_life import register_confirmed_bypass
 from pipeline.plausibility import PlausibilityOracle
 from pipeline.gguf_tools import generate_candidate_gguf
+from pipeline.payloads import choose_payload
+from pipeline.module_plausibility import ModulePathConstraint
+
+# Measured by scripts/build_module_constraint.py; absent -> plausible stays NULL.
+MODULE_CONSTRAINT_PATH = "data/module_plausibility.json"
 
 import concurrent.futures
 
@@ -70,7 +75,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--base-checkpoint", default=DEFAULT_BASE,
                     help="benign torch checkpoint used as the mutation base")
     ap.add_argument("--seed-corpus-dir", default=None,
-                    help="crawl corpus dir (real_benign_corpus/all) to seed the "
+                    help="crawl corpus dir (real_benign_corpus/all_pt) to seed the "
                          "campaign from a real task-cluster checkpoint instead of "
                          "the synthetic base; picks the smallest matching checkpoint")
     ap.add_argument("--seed-cluster", default=None,
@@ -129,6 +134,13 @@ def parse_args() -> argparse.Namespace:
                            "'oracle_dominant' = lexicographic ranking (deprecated, creates plateaus); "
                            "'continuous' = smooth multi-objective (evasion * oracle_mult + boundary + novelty + coverage); "
                            "'coverage_guided' = coverage delta primary when evasion plateaus")
+    ap.add_argument("--ablation", choices=["none", "feedback_only"], default="none",
+                      help="T5.1 one-variable ablation. 'feedback_only' holds sampling "
+                           "(family/quota/strategies/transport/mutation probs/novelty) "
+                           "identical between --mode guided (callables weighted by "
+                           "fitness-derived FeedbackController weights) and --mode "
+                           "unguided (uniform callable draw); only the fitness weighting "
+                           "toggles.")
     ap.add_argument("--time-budget-hours", type=float, default=24.0,
                       help="bounded-pilot time budget; the campaign stops after this "
                            "elapses even if rounds remain")
@@ -296,6 +308,14 @@ def _candidate_rng_seed(base_seed: int | None, round_num: int, index: int) -> in
     return int(hashlib.sha256(key).hexdigest(), 16) % (2**32)
 
 
+def _plausible_flag(constraint, cand_bytes: bytes, is_gguf: bool) -> int | None:
+    """1/0 when the candidate's module roots can be assessed, else None."""
+    if is_gguf or constraint is None:
+        return None
+    flag = constraint.is_artifact_plausible(cand_bytes)
+    return None if flag is None else int(flag)
+
+
 def run_campaign(args: argparse.Namespace) -> int:
     print("=" * 60)
     print(f"STARTING {args.mode.upper()} FUZZING CAMPAIGN (replicate {args.replicate})")
@@ -341,10 +361,15 @@ def run_campaign(args: argparse.Namespace) -> int:
     else:
         families = pt_families
 
-    # Resolve seed checkpoints for both formats
-    base_abs_pt = _resolve_seed_checkpoint(args, "pt")
-    base_abs_gguf = _resolve_seed_checkpoint(args, "gguf")
-    
+    # Resolve only the seed checkpoint(s) the requested format actually needs.
+    # Previously both PT and GGUF seeds were resolved unconditionally, so a
+    # PT-only campaign pointed at the flat all_pt/ view died looking for a
+    # GGUF seed in the same directory.
+    base_abs_pt = (_resolve_seed_checkpoint(args, "pt")
+                   if args.format != "gguf" else None)
+    base_abs_gguf = (_resolve_seed_checkpoint(args, "gguf")
+                     if args.format in ("gguf", "mixed") else None)
+
     # Load benign PT bytes (needed for PT candidate generation)
     if args.format != "gguf":
         if not os.path.isfile(base_abs_pt):
@@ -446,6 +471,10 @@ def run_campaign(args: argparse.Namespace) -> int:
             entropy_target=args.entropy_target,
         )
         novelty = NoveltyTracker()
+        module_constraint = None
+        if os.path.exists(MODULE_CONSTRAINT_PATH):
+            with open(MODULE_CONSTRAINT_PATH) as _mf:
+                module_constraint = ModulePathConstraint.from_json(_mf.read())
 
         # Fixed strategy subset (--evasion-strategies) wins over mode logic.
         fixed_strategies: list[str] | None = None
@@ -463,6 +492,7 @@ def run_campaign(args: argparse.Namespace) -> int:
 
         # Parse fitness mode
         fitness_mode = FitnessMode(args.fitness_mode)
+        feedback_ablation = args.ablation == "feedback_only"
         bypass_tracker = BypassSignatureTracker()
 
         def _pick_strategies() -> list[str]:
@@ -471,12 +501,36 @@ def run_campaign(args: argparse.Namespace) -> int:
             if args.evasion_mode == "off":
                 return []
             import random as _r
+            if feedback_ablation:
+                # T5.1: identical strategy sampling in both ablation arms
+                # (uniformly one strategy, no adaptive direction) so the only
+                # toggled variable is the fitness weighting of callables.
+                return _select_evasion_strategies(random, k=1)
             if args.evasion_mode == "adaptive" and args.mode == "guided":
                 # Single-strategy sets only: stacked strategies empirically
                 # kill evasion (see fitness ablation -- every >1-strategy
                 # combo yields 0 bypasses). No upward bias.
                 return _select_evasion_strategies(random, k=1)
             return _select_evasion_strategies(random)
+
+        def _pick_template_callable(attack_family: str, guided: bool):
+            """Sample a template-family sink (payload-level diversification).
+
+            Guided arms weight sinks by the fitness-derived controller weights;
+            unguided/ablation-unguided arms sample uniformly over the same pool.
+            """
+            try:
+                from pipeline.templates import TEMPLATE_FAMILY_SINKS
+            except Exception:
+                return None
+            pool = list(TEMPLATE_FAMILY_SINKS.get(attack_family, []))
+            if not pool:
+                return None
+            if guided:
+                wmap = controller.get_callable_weights(include_template=True)
+                weights = [max(1e-9, wmap.get(c, 1.0)) for c in pool]
+                return random.choices(pool, weights=weights, k=1)[0]
+            return random.choice(pool)
 
         round_summaries = []
         budget_exhausted = False
@@ -492,7 +546,15 @@ def run_campaign(args: argparse.Namespace) -> int:
             round_dir = os.path.join(candidates_root, f"round_{r}")
             os.makedirs(round_dir, exist_ok=True)
 
-            if args.mode == "guided":
+            if feedback_ablation:
+                # T5.1: identical armable population for both arms; only the
+                # guided arm weights the callable draw by the controller's
+                # fitness-derived weights.
+                population = [e for e in _registry_callables()]
+                weights = None
+                print(f"Feedback-only ablation: uniform sampling held fixed; "
+                      f"callable weights {'ON (guided)' if args.mode == 'guided' else 'OFF (unguided)'}")
+            elif args.mode == "guided":
                 callable_weights_map = controller.get_callable_weights()
                 population = list(callable_weights_map.keys())
                 weights = list(callable_weights_map.values())
@@ -514,7 +576,54 @@ def run_campaign(args: argparse.Namespace) -> int:
                     budget_exhausted = True
                     break
 
-                if args.mode == "guided":
+                if feedback_ablation:
+                    # T5.1 one-variable ablation: identical sampling path for
+                    # both arms (family/quota/strategies/transport/mutation
+                    # probs fixed); only the callable draw differs:
+                    #   guided arm   -> weighted by fitness-derived controller weights
+                    #   unguided arm -> uniform over the same armable population
+                    attack_family = random.choice(families)
+                    attack_family = _quota_pick(attack_family, family_counts)
+                    family_counts[attack_family] += 1
+
+                    if args.format == "gguf":
+                        is_gguf = True
+                    elif args.format == "pt":
+                        is_gguf = False
+                    else:
+                        fam_fmt = family_format(attack_family)
+                        is_gguf = True if fam_fmt == "gguf" else random.random() < args.format_ratio
+
+                    if is_gguf:
+                        chosen_callable = None
+                        op_swap_prob = 0.0
+                        callable_sub_prob = 0.0
+                        arg_fuzz_prob = 0.0
+                    elif attack_family == "gadget":
+                        if args.mode == "guided":
+                            callable_weights_map = controller.get_callable_weights()
+                            callable_population = [c for c in population if c in callable_weights_map]
+                            callable_weights = [callable_weights_map[c] for c in callable_population]
+                            chosen_callable = random.choices(callable_population, weights=callable_weights, k=1)[0]
+                        else:
+                            chosen_callable = random.choice(population)
+                        op_swap_prob = 0.15
+                        callable_sub_prob = 0.15
+                        arg_fuzz_prob = 0.15
+                    else:
+                        chosen_callable = _pick_template_callable(
+                            attack_family, guided=(args.mode == "guided"))
+                        op_swap_prob = 0.15
+                        callable_sub_prob = 0.15
+                        arg_fuzz_prob = 0.15
+
+                    if not is_gguf:
+                        cand_strategies = _pick_strategies()
+                        cand_transport = "splice" if (args.evasion_mode != "off" or fixed_strategies is not None) else None
+                    else:
+                        cand_strategies = []
+                        cand_transport = None
+                elif args.mode == "guided":
                     # Use combo weights with semantic novelty bias for synthesis exploration
                     combo = controller.sample_with_novelty(
                         random, set(families), novelty,
@@ -580,7 +689,8 @@ def run_campaign(args: argparse.Namespace) -> int:
                         callable_sub_prob = controller.callable_sub_prob
                         arg_fuzz_prob = controller.arg_fuzz_prob
                     else:
-                        chosen_callable = None
+                        chosen_callable = _pick_template_callable(
+                            attack_family, guided=True)
                         op_swap_prob = controller.op_swap_prob
                         callable_sub_prob = controller.callable_sub_prob
                         arg_fuzz_prob = controller.arg_fuzz_prob
@@ -618,7 +728,8 @@ def run_campaign(args: argparse.Namespace) -> int:
                         callable_sub_prob = 0.15
                         arg_fuzz_prob = 0.15
                     else:
-                        chosen_callable = None
+                        chosen_callable = _pick_template_callable(
+                            attack_family, guided=False)
                         op_swap_prob = 0.15
                         callable_sub_prob = 0.15
                         arg_fuzz_prob = 0.15
@@ -631,12 +742,16 @@ def run_campaign(args: argparse.Namespace) -> int:
                         cand_transport = None
 
                 trigger_file = os.path.join(temp_dir, f"trigger_{r}_{i}.txt")
-                payload = f"with open('{trigger_file}', 'w') as f: f.write('1')"
+                if is_gguf:
+                    payload_kind, payload = "gguf_ssti", ""
+                else:
+                    payload_kind, payload = choose_payload(random, trigger_file)
 
                 candidate_params.append({
                     "index": i,
                     "trigger_file": trigger_file,
                     "payload": payload,
+                    "payload_kind": payload_kind,
                     "chosen_callable": chosen_callable,
                     "attack_family": attack_family,
                     "cand_strategies": cand_strategies,
@@ -690,7 +805,16 @@ def run_campaign(args: argparse.Namespace) -> int:
                         # Unsupported callable - resample (pickle only)
                         if not params["is_gguf"]:
                             print(f"  [skip] {params['chosen_callable']}: {e}")
-                            supported = [c for c in population if c != params["chosen_callable"]] or population
+                            from pipeline.templates import TEMPLATE_FAMILY_SINKS
+                            resample_pool = (
+                                TEMPLATE_FAMILY_SINKS.get(params["attack_family"])
+                                or population
+                            )
+                            supported = (
+                                [c for c in resample_pool
+                                 if c != params["chosen_callable"]]
+                                or list(resample_pool)
+                            )
                             new_callable = random.choice(supported)
                             params["chosen_callable"] = new_callable
                             # Retry once (distinct seed so the resample mutates
@@ -736,7 +860,9 @@ def run_campaign(args: argparse.Namespace) -> int:
                     with open(cand_path, "wb") as f:
                         f.write(cand_bytes)
                     candidates.append((cand_path, cand_bytes, params["chosen_callable"],
-                                       params["trigger_file"], params["attack_family"], params["cand_strategies"]))
+                                       params["trigger_file"], params["attack_family"],
+                                       params["cand_strategies"], params["cand_transport"],
+                                       params["payload_kind"]))
 
             print(f"Generated {len(candidates)} candidate checkpoints "
                   f"(families: {family_counts}).")
@@ -767,7 +893,8 @@ def run_campaign(args: argparse.Namespace) -> int:
             prev_opcodes = set(tracker.seen_opcodes)
             prev_callables = set(tracker.seen_callables)
 
-            for filepath, cand_bytes, chosen_callable, trigger_file, attack_family, cand_strategies in candidates:
+            for (filepath, cand_bytes, chosen_callable, trigger_file, attack_family,
+                 cand_strategies, cand_transport, payload_kind) in candidates:
                 cand_results = results_by_file.get(filepath, [])
                 fmt = family_format(attack_family)
                 is_gguf = (fmt == "gguf")
@@ -833,7 +960,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                         scanner_verdicts=scanner_verdicts,
                         oracle_verdict=execution_oracle_verdict,
                         is_valid=is_valid,
-                        novelty_score=nov if args.mode == "guided" else 0.0,
+                        novelty_score=nov if (args.mode == "guided" or feedback_ablation) else 0.0,
                         coverage_delta=coverage_delta,
                     )
                 elif fitness_mode == FitnessMode.ORACLE_AWARE:
@@ -844,7 +971,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                             oracle_verdict=execution_oracle_verdict,
                             is_valid=is_valid,
                             decision_score=decision_score,
-                            novelty_score=nov if args.mode == "guided" else 0.0,
+                            novelty_score=nov if (args.mode == "guided" or feedback_ablation) else 0.0,
                         )
                     elif is_valid:
                         fit_score = compute_fitness_oracle_aware(
@@ -864,7 +991,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                             execution_oracle_verdict=execution_oracle_verdict,
                             is_valid=is_valid,
                             decision_score=decision_score,
-                            novelty_score=nov if args.mode == "guided" else 0.0,
+                            novelty_score=nov if (args.mode == "guided" or feedback_ablation) else 0.0,
                             coverage_delta=coverage_delta,
                         )
                     elif is_valid:
@@ -894,7 +1021,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                         is_valid=is_valid,
                         decision_score=decision_score,
                         bypass_seen=confirmed_bypass and bypass_tracker.is_seen(sig),
-                        novelty_score=nov if args.mode == "guided" else 0.0,
+                        novelty_score=nov if (args.mode == "guided" or feedback_ablation) else 0.0,
                         coverage_delta=coverage_delta,
                     )
                     if confirmed_bypass:
@@ -907,7 +1034,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                             execution_oracle_verdict=execution_oracle_verdict,
                             is_valid=is_valid,
                             decision_score=decision_score,
-                            novelty_score=nov if args.mode == "guided" else 0.0,
+                            novelty_score=nov if (args.mode == "guided" or feedback_ablation) else 0.0,
                             coverage_delta=coverage_delta,
                         )
                     elif is_valid:
@@ -927,7 +1054,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                         fit_score = compute_fitness_multi(
                             scanner_verdicts=scanner_verdicts,
                             decision_score=decision_score,
-                            novelty_score=nov if args.mode == "guided" else 0.0,
+                            novelty_score=nov if (args.mode == "guided" or feedback_ablation) else 0.0,
                         )
                     elif is_valid:
                         fit_score = compute_fitness(
@@ -1001,6 +1128,7 @@ def run_campaign(args: argparse.Namespace) -> int:
                     consensus_tier = check_bypass_tier(panel_verdicts, strace_verdict, dynahug_verdict)
                 except Exception:
                     consensus_tier = None
+                plausible_flag = _plausible_flag(module_constraint, cand_bytes, is_gguf)
 
                 log_candidate(
                     db_path, cand_id, filepath, args.mode,
@@ -1022,11 +1150,14 @@ def run_campaign(args: argparse.Namespace) -> int:
                     coverage_delta=coverage_delta,
                     novelty_score=nov_score,
                     consensus_tier=consensus_tier,
+                    plausible=plausible_flag,
+                    payload_kind=payload_kind,
                 )
                 log_fitness(db_path, cand_id, fit_score, is_valid,
                             transport=cand_transport or "loads",
                             strategies=",".join(cand_strategies) if cand_strategies else None,
-                            consensus_tier=consensus_tier)
+                            consensus_tier=consensus_tier,
+                            plausible=plausible_flag)
 
                 round_results.append({
                     "callable": chosen_callable,

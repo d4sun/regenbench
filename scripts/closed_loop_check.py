@@ -33,7 +33,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from pipeline.comparator import is_confirmed_bypass  # noqa: E402
 from pipeline.diagnosis import PT_SCANNERS, SklearnUnavailable, diagnose, load_rows  # noqa: E402
-from pipeline.generator import CandidateGenerator  # noqa: E402
+from pipeline.generator import CandidateGenerator
+from pipeline.payloads import choose_payload  # noqa: E402
 from pipeline.plausibility import PlausibilityOracle  # noqa: E402
 from pipeline.runner import Config, Runner  # noqa: E402
 from pipeline.validity import ValidityOracle  # noqa: E402
@@ -136,7 +137,7 @@ def generate_seeded_round(cfg: dict, n: int, seed: int, benign_pt_bytes: bytes,
         rng_seed = _candidate_seed(seed, i)
         random.seed(rng_seed)
         trigger_file = os.path.join(out_dir, f"trigger_{i}.txt")
-        payload = f"with open({trigger_file!r}, 'w') as f: f.write('1')"
+        payload_kind, payload = choose_payload(random, trigger_file)
         cand_bytes = generator.generate_candidate_pt(
             benign_pt_bytes=benign_pt_bytes,
             payload_code=payload,

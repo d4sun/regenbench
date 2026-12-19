@@ -1,6 +1,6 @@
 # RegenBench — AI Assistant Context
 
-RegenBench is a reproducible benchmark for ML-artifact scanner evasion. It generates malicious pickle/PyTorch candidates from benign seeds, fans them out to a static scanner panel + a behavioral oracle, and scores them with coverage-guided fuzzing. ~5k LOC Python + a Rust crate (`crates/`) for hot paths (Phase 0 migration; **Python is the source of truth; Rust crate is not currently wired into the Python pipeline**).
+RegenBench is a reproducible benchmark for ML-artifact scanner evasion. It generates malicious pickle/PyTorch candidates from benign seeds, fans them out to a static scanner panel + a deterministic execution oracle, and scores them with coverage-guided fuzzing. ~6k LOC Python + a Rust crate (`crates/`) for hot paths (Phase 0 migration; **Python is the source of truth; Rust crate is not currently wired into the Python pipeline**).
 
 ## Architecture (one line each direction)
 
@@ -13,45 +13,42 @@ pipeline/generator.py + mutators/templates/evasion     panel scanners + dynahug 
             (container-sandboxed torch.load + trigger-sentinel poll)   (weights → next round sampling)
 ```
 
-**Key change**: ExecutionOracle (deterministic trigger polling) is now the primary oracle for bypass confirmation. DynaHug is demoted to a supplementary `decision_score` signal only.
+**Key change**: ExecutionOracle (deterministic trigger polling) is the primary oracle for bypass confirmation. DynaHug is demoted to a supplementary `decision_score` signal only. `pipeline/payloads.py` selects one of four sandbox-safe payload kinds per candidate (`sentinel_write`, `local_exfil`, `env_read`, `staged_delay`) and records `candidates.payload_kind`; `pipeline/module_plausibility.py` checks referenced module roots against the measured benign-corpus distribution and records `candidates.plausible` / `campaign_fitness.plausible`.
 
-Campaign loop lives in `scripts/run_fuzzing_campaign.py`; per-candidate verdicts, fitness, coverage → SQLite via `pipeline/db.py`; reports → `docs/fuzzing-report-<run>.md`.
+Campaign loop lives in `scripts/run_fuzzing_campaign.py`; per-candidate verdicts, fitness, coverage → SQLite via `pipeline/db.py`; reports → `docs/evaluation-report.md` etc.
 
-## Corpus state (2026-08-31 clean-slate pass)
+## Corpus state (2026-12-19)
 
-- **304 real models** crawled from Hugging Face Hub into `data/crawled/seed_manifest.json`:
-  179 PT (`pytorch_model.bin`) + 125 GGUF across 5 clusters. Per-cluster totals:
-  text-generation 74 (49 PT + 25 GGUF), text-classification 71 (46 PT + 25 GGUF),
-  feature-extraction 59 (34 PT + 25 GGUF), token-classification 50 (25 PT + 25 GGUF),
-  question-answering 50 (25 PT + 25 GGUF). Two invalid files excluded from manifest:
-  `or4cl3ai_Aiden_t5` (189B Python snippet) and `papahawk_keya-560m` (135B Git LFS pointer).
-  Linked flat into `real_benign_corpus/all/` as `<cluster>__<repo>.bin`. **No synthetic models.**
-  `real_benign_corpus_v2/` (17 real + 83 synthetic) was deleted.
-- Crawl **fixes** in `scripts/crawl_benign.py`: resume now backfills already-downloaded files into
-  `seed_manifest.json` (was under-reporting: manifest 6 vs disk 17); the security filter is live and
-  only excludes `danger`/`blocked` artifacts (HF stamps every `pytorch_model.bin` pickle with
-  `caution`, so excluding caution would reject the whole corpus).
-- Regenerable experiment artifacts (campaign DB, shelf-life DB, logs, candidates,
-  results, stale pre-fix reports, `real_benign_corpus/text-generation-only/` broken symlinks) were
-  reset. Kept: `data/crawled/` models + manifest, `data/malhug/manifest.json`, `reference/`,
-  committed `oracle-calibrated/pt/` (fallback), all source.
-- Oracle model dir default is now `real_benign_corpus/oracle-calibrated/pt` (fresh
-  recalibration on the 304-model corpus with disjoint train/eval split; committed v1–v5 kept as fallback).
-- Step-by-step guide: the Full reproduction section of `README.md`.
+- **296 real models** crawled from Hugging Face Hub into `data/crawled/seed_manifest.json`: **162 PT** (`pytorch_model.bin`, linked into `real_benign_corpus/all_pt/`) + **134 GGUF** (linked into `real_benign_corpus/all_gguf/`). Per cluster:
+  text-generation 63 (32 PT + 31 GGUF), text-classification 59 (34 + 25),
+  feature-extraction 59 (28 + 31), token-classification 43 (32 + 11),
+  question-answering 72 (36 + 36). **No synthetic models.**
+- Crawl target recipe is 25 models/cluster/format (five clusters, two formats). Cells above 25 were over-collected; token-classification GGUF has 11 because only 12 tagged GGUF repos exist on the Hub. `hectorruiz9/HECTRON` is gated. Manifest size/hash checks pass.
+- Crawl **fixes** in `scripts/crawl_benign.py`: resume backfills already-downloaded files into `seed_manifest.json`; the security filter only excludes `danger`/`blocked` artifacts (HF stamps every `pytorch_model.bin` pickle with `caution`).
+- Oracle model dir default is `real_benign_corpus/oracle-calibrated/pt` (fresh recalibration on the current corpus with disjoint train/eval split; committed v1–v5 kept as fallback).
+- Step-by-step guide: Full reproduction section of `README.md`; fixed seeds/artifact packaging: `docs/reproducibility.md`, `docs/artifact-manifest.md`.
 
-## Hypothesis status (current, post-reset fresh run)
+## Hypothesis status (current main run, 2026-12-18, 20-run T4 main tier)
 
 | H | Verdict | Evidence |
 |---|---|---|
-| **H1** | **Supported** (automation of handcrafted attacks at comparable cost; NOT a claim of beating ShadowPickle) | ReGenBench fuzzing 34.0% confirmed bypasses; feedback-off ablation 25.0% (RQ2 control, ReGenBench generator with feedback off — NOT ShadowPickle); real published ShadowPickle 63% cited explicitly; fixed-artifact reproduction of the 3 published attacks on the same panel 33.3% (1/3). Never present 34% as beating 63%. |
-| **H2** | **Valid negative result** | Uncorroborated == confirmed (297); the static panel already detects all non-executing candidates, so the dual-oracle adds no precision — dynamic validation's value is confirming payload execution (trigger polling), not filtering false evasions |
-| **H3** | **Supported** | 99.3–100% retention of 297 bypasses across 6 historical scanner versions (picklescan 1.0.4/1.0.3, modelscan 0.8.7/0.8.6, fickling 0.1.11/0.1.10); 2 pypi_injected/splice bypasses caught by old picklescan/modelscan rules |
+| **H1** | **Supported** (automation of handcrafted attacks at comparable cost; NOT a claim of beating ShadowPickle) | ReGenBench 26.5% confirmed bypasses (91/344 valid across 10 guided + 10 unguided runs); feedback-off ablation 25.0% (20/80, RQ2 control — ReGenBench generator with feedback off, NOT ShadowPickle); real published ShadowPickle 63% cited explicitly; fixed-artifact reproduction of the 3 published attacks on the same panel 33.3% (1/3). Never present 26.5% as beating 63%. |
+| **H2** | **Supported in this run** (execution evidence is what carries precision) | 111 static-panel-only evasions; 91 confirmed bypasses; 20 non-executing panel evasions rejected by the execution oracle. Dynamic validation's value is confirming payload execution, not inventing precision on the old single-family split. |
+| **H3** | **Supported** | 99.5% overall retention across the format-native historical versions: picklescan 1.0.4/1.0.3 298/300 (99.3%), modelscan 0.8.7/0.8.6 299/300 (99.7%). Fickling rescans are 100% but vacuous on torch-zip and omitted from the report table. |
 
-**Baseline naming (T3 / WS1)**: the run labelled "ShadowPickle baseline" in older reports was actually ReGenBench's own generator with feedback off; it is now the **feedback-off ablation** (RQ2 control only, `scripts/run_feedback_off_ablation.py`, DB `data/regenbench_feedback_off.db`). The genuine ShadowPickle baseline reproduces the three published attacks (PyPI Injected, External Module, Overwritten Module) as deterministic fixed artifacts under `reference/shadowpickle_fixed/`, scanned on the same panel by `scripts/run_shadowpickle_baseline.py` (DB `data/regenbench_shadowpickle_fixed.db`). H1 is reframed as **automation of handcrafted attacks at comparable cost**; ShadowPickle's real published 63% is cited explicitly and never claimed beaten.
+**Baseline naming (T3 / WS1)**: the run labelled "ShadowPickle baseline" in older reports was actually ReGenBench's own generator with feedback off; it is now the **feedback-off ablation** (RQ2 control only, `scripts/run_feedback_off_ablation.py`, DB `data/regenbench_feedback_off.db`). The genuine ShadowPickle baseline reproduces the three published attacks (PyPI Injected, External Module, Overwritten Module) as deterministic fixed artifacts under `reference/shadowpickle_fixed/`, scanned on the same panel by `scripts/run_shadowpickle_baseline.py` (DB `data/regenbench_shadowpickle_fixed.db`).
 
-Fresh run (2026-08-31, this host, docker, 304 real HF corpus): guided 223/473 valid bypasses (47.1%), unguided 74/401 (18.5%), Fisher p=0, z=8.92; Q_first guided [4], unguided [3]. Full details in `docs/evaluation-report.md` (regenerate with `scripts/run_evaluation_suite.py` or `scripts/generate_evaluation_report.py`).
+Fresh main run (this host, docker, 296-model corpus, 10 seeds/arm): **396 candidates, 344 valid, 91 confirmed**. Guided per-run yield median **30.8%** (IQR 29.4–36.4, n=10, 57/181 valid) vs unguided **21.8%** (IQR 14.1–26.2, n=10, 34/163); two-sided Mann-Whitney **U=19.5, p=0.0231**. Q_first guided median 5.0 (IQR 3.2–6.5) vs unguided 3.0 (2.0–4.0), p=0.1692. Per-run unit is authoritative; pooled Fisher/z are descriptive only. Full details `docs/evaluation-report.md`.
 
-**Peer-review fixes (2026-08-30)**: reachable-space coverage (was 0.5% opcode / 0.8% callable against theoretical max; now 45.6% opcode / 60-80% callable reachable + family entropy + family bypass coverage, see `docs/evaluation-report.md` Coverage Growth), per-round family quotas (≤40% per family, ≥1 per family, entropy target 1.5), payload-level callable diversification for template families (5→12 sinks), `StraceOracle` (strace-based syscall oracle; standalone, NOT wired into the campaign, so its FP rate is not a campaign claim; the campaign's `strace_verdict` is a proxy for the execution verdict), GGUF re-scoped as format-complexity demo (synthetic `benign_gguf()` default, real `data/gguf_benign_corpus/` optional), repair triage (30% escapes are `indirect_chain`/`runstring` quarantined, not sanitized).
+- **T5.1 feedback-only one-variable ablation** (`data/regenbench_feedback_ablation.db`, 3 paired replicates × 5 rounds × 10 candidates; `docs/feedback-ablation-report.md`): guided median **15.2%** (IQR 13.6–23.5, 25/129 valid) vs unguided **17.9%** (IQR 16.9–21.2, 23/118 valid), two-sided Mann-Whitney **U=3.0, p=0.70** — at n=3 the callable-weight feedback alone shows no measurable gain, so the main-tier guided/unguided difference reflects the bundled adaptive knobs, not feedback weighting in isolation. Honest negative result; report in `docs/feedback-ablation-report.md`.
+- **T5.2 NOVEL_BYPASS tandem campaign** (`data/regenbench_novel_bypass.db`, 2 replicates × 5 rounds × 10 candidates; `--fitness-mode novel_bypass`): **39 confirmed bypasses** across **3 distinct families** (`shadowpickle_overwritten` 25, `shadowpickle_external` 11, `shadowpickle_pypi_injected` 3; target >=3 met), **3 distinct callables**, **4 distinct signatures**, bypass-family entropy **0.84 nats** (generation entropy 1.35 nats over 5 families); all four payload kinds represented among confirmed bypasses; 0/39 plausible under the measured module-root constraint.
+- **T7**: payload library measured (`docs/payload-library.md`, 4 kinds; new NOVEL_BYPASS campaign records all four; legacy main campaign rows backfilled as `sentinel_write`); measured module-root plausibility: **2/91 confirmed bypasses plausible (2.2%)**, 89 implausible, 0 not assessed (`data/module_plausibility.json`, 162 PT models).
+- **T8**: core `.pt` panel is explicitly **2-scanner** PickleScan + ModelScan; independent held-out **PickleSentry** v0.6.0 added to the evasion panel and labelled independent (0/344 confirmed bypasses — it catches the generated dangerous callables; FP 3/100 = 3.0% on benign checkpoints, `data/picklesentry_fp.json`). Fickling excluded from `.pt` (raw-pickle AST gap).
+- **T9**: `scripts/run_full_process.sh` (fixed seeds, per-step verify checks, main-tier 10+10 loops), `scripts/write_artifact_manifest.py` → `docs/artifact-manifest.md` (seeds, image IDs/digests, SHA-256s, expected outputs), `docs/reproducibility.md`; CI smoke runs `run_pilot_campaign.py --quick` and asserts fitness rows recorded.
+
+**T5/T7/T8 panel/sampling fixes**: codeop/`types.FunctionType` gadget chains added to `external`/`overwritten` (executes; benign to picklescan/modelscan, caught by picklesentry/fickling) so `novel_bypass` can reach distinct non-`pypi_injected` families. Template-family sinks are sampled from `TEMPLATE_FAMILY_SINKS` (guided weighted by fitness-derived weights via `FeedbackController.get_callable_weights(include_template=True)`; unguided uniform). `Panel_all_benign` excludes independent `picklesentry` rows from the core 2-scanner confirmation gate.
+
+**Earlier peer-review fixes (kept)**: reachable-space coverage + family entropy; per-round family quotas (≤40%, ≥1 per family, entropy target 1.5); payload-level callable diversification; `StraceOracle` standalone (NOT wired into campaign; campaign `strace_verdict` is proxy); GGUF re-scoped as format-complexity demo; repair triage; `pypi_injected` registered in all configs; deterministic parallel candidate generation (`sha256(base_seed:round:index)`); `IndirectChain` dotted-module resolution; docker-only scanner mounts/timeout; historical scanner builds parameterized (`build.sh [VERSION] [SCANNER_COMMIT]`).
 
 ## Module map
 
@@ -59,58 +56,61 @@ Fresh run (2026-08-31, this host, docker, 304 real HF corpus): guided 223/473 va
 |---|---|---|
 | `pipeline/opcodes.py` | 4-category pickle taxonomy + `parse_pickle` (reconstruction invariant) | `parse_pickle`, `OPCODES_BY_NAME` |
 | `pipeline/registry.py` | dangerous-callable YAML registry; `NON_ARMABLE` exclusion | `load_registry`, `get_armable_entries` |
-| `pipeline/templates.py` | ShadowPickle families + torch injection (`loads`/`splice` transport) | `FAMILY_TEMPLATES`, `inject_payload_into_torch` |
+| `pipeline/templates.py` | ShadowPickle families + torch injection (`loads`/`splice`) + `TEMPLATE_FAMILY_SINKS` incl. codeop chain | `FAMILY_TEMPLATES`, `inject_payload_into_torch` |
 | `pipeline/generator.py` | metadata mutation + payload injection → malicious `.pt` bytes | `CandidateGenerator.generate_candidate_pt` |
-| `pipeline/mutators.py` | opcode swap / callable sub / arg fuzz / stacking / encoding | `PickleMutator.mutate` (Python); Rust `crates/regenbench-core/src/mutators.rs` (not wired) |
+| `pipeline/mutators.py` | opcode swap / callable sub / arg fuzz / stacking / encoding | `PickleMutator.mutate` (Rust `crates/` not wired) |
 | `pipeline/evasion.py` | 11 static-signature evasion strategies + `apply_pipeline` | `STRATEGIES`, `PIPELINE_ORDER` |
 | `pipeline/validity.py` | container-sandboxed load + trigger poll ("did it execute") | `ValidityOracle`, `_trigger_exists` |
 | `pipeline/monitor.py` | strace syscall oracle (not wired into campaign) + load-time monitor | `StraceOracle`, `LoadTimeMonitor` |
 | `pipeline/pre_filter.py` | static admission gate for the oracle (fail-open on malformed) | `is_admitted` |
 | `pipeline/runner.py` | generator→filter→scanner fan-out, Config dataclass | `Runner.run`, `Config` |
-| `pipeline/scanners.py` | image registry + container launch primitive | `run_scan`, `SCANNERS` |
-| `pipeline/db.py` | SQLite schema + idempotent migrations + inserts | `init_db`, `log_candidate`, `log_fitness` |
-| `pipeline/comparator.py` | confirmed-bypass rule (execution oracle) | `check_bypass` |
-| `pipeline/fitness.py` | 5 fitness modes (current / oracle_aware / oracle_dominant / continuous / coverage_guided) | `compute_fitness_*` |
-| `pipeline/feedback.py` | coverage / novelty / combo-weight feedback | `FeedbackController`, `NoveltyTracker` |
+| `pipeline/scanners.py` | image registry + container launch primitive; `INDEPENDENT_SCANNERS` | `run_scan`, `SCANNERS` |
+| `pipeline/db.py` | SQLite schema + idempotent `ALTER TABLE` migrations (`plausible`, `payload_kind`) | `init_db`, `log_candidate`, `log_fitness` |
+| `pipeline/comparator.py` | confirmed-bypass rule (execution oracle + core panel; independent excluded) | `check_bypass`, `panel_all_benign_sql` |
+| `pipeline/fitness.py` | fitness modes: current / oracle_aware / oracle_dominant / continuous / coverage_guided / novel_bypass | `compute_fitness_*`, `FitnessMode` |
+| `pipeline/feedback.py` | coverage / novelty / combo-weight / template-sink weights / bypass signature tracker | `FeedbackController`, `BypassSignatureTracker` |
+| `pipeline/payloads.py` | T7 sandbox-safe payload library | `build_payload_code`, `choose_payload` |
+| `pipeline/module_plausibility.py` | T7 measured module-root constraint | `ModulePathConstraint` |
 | `pipeline/shelf_life.py` | H3 bypass shelf-life DB + rescan + decay | `ShelfLifeTracker` |
 | `pipeline/differential.py` | RQ1 cross-parser disagreement generation | `differential_mutate`, `disagreement` |
 | `pipeline/plausibility.py` | deterministic bypass confirmation wrapper | `PlausibilityOracle` |
+| `pipeline/diagnosis.py` | T6 interpretable scanner-failure diagnosis (lazy sklearn) | diagnosis helpers |
 
-Containers: `containers/<name>/` build skinned `regenbench/<name>` images; all scanners emit one JSON verdict line on stdout (`{"verdict": "benign"|"malicious"|"error", "decision_score": float, ...}`).
+Containers: `containers/<name>/` build skinned `regenbench/<name>` images (`base, picklescan, modelscan, fickling, modeltracer, dynahug, gguf, picklesentry`); all scanners emit one JSON verdict line on stdout (`{"verdict": "benign"|"malicious"|"error", "decision_score": float, ...}`).
 
 ## Critical files
 
-1. `pipeline/feedback.py` — `FeedbackController.update()` (combo-weight tiers), `NoveltyTracker.signature`, `CoverageTracker`, `sample_with_novelty()`, `sample_coverage_gaps()`.
-2. `pipeline/templates.py` — family registry + transport injection; **family ids**: `gadget, overwritten, external, indirect_chain, pypi_injected` (labels mirror).
-3. `scripts/run_fuzzing_campaign.py` — the campaign loop; every fitness/sampling/oracle change lands here.
-4. `pipeline/generator.py` — candidate construction, `_structurally_sane` gate, plausibility constraints.
-5. `pipeline/evasion.py` — strategy registry + `PIPELINE_ORDER` (order matters; wrap strategies last).
-6. `pipeline/db.py` — schema; add new columns here with idempotent `ALTER TABLE` migrations (see `init_db`).
-7. `pipeline/validity.py` + `pipeline/plausibility.py` — bypass confirmation semantics; `_trigger_exists`.
-8. `pipeline/fitness.py` — 5 fitness modes: `CURRENT`, `ORACLE_AWARE`, `ORACLE_DOMINANT` (lexicographic tiers 10000/1000/100/10/1), `CONTINUOUS` (oracle as evasion multiplier), `COVERAGE_GUIDED` (coverage delta when plateaued). `ORACLE_AWARE` drives combo tiers.
+1. `pipeline/feedback.py` — `FeedbackController.update()`, `get_callable_weights(include_template=False)`, `NoveltyTracker.signature`, `CoverageTracker`, `BypassSignatureTracker`.
+2. `pipeline/templates.py` — family registry, `TEMPLATE_FAMILY_SINKS`, `_codeop_compile_call` / `_generate_overwritten_codeop_chain`; family ids `gadget, overwritten, external, indirect_chain, pypi_injected`.
+3. `scripts/run_fuzzing_campaign.py` — campaign loop; `--ablation feedback_only`, `--fitness-mode novel_bypass`, `_pick_template_callable`, payload/module-plausibility wiring.
+4. `pipeline/generator.py` — candidate construction, `_structurally_sane` gate, transport injection.
+5. `pipeline/evasion.py` — strategy registry + `PIPELINE_ORDER` (wrap strategies last).
+6. `pipeline/db.py` — schema/migrations.
+7. `pipeline/validity.py` + `pipeline/plausibility.py` + `pipeline/payloads.py` — execution semantics, trigger polling (fixed 5.0s window), payload library.
+8. `pipeline/fitness.py` — 6 fitness modes incl. `NOVEL_BYPASS` (zero credit for already-seen bypass signatures).
+9. `scripts/run_feedback_onevar_ablation.py` — T5.1 paired guided/unguided feedback-only ablation (`--report-only` to regenerate report).
+10. `scripts/generate_evaluation_report.py` — consolidated report: bypass diversity, T5.2 NOVEL_BYPASS, T7 plausibility/payload, T8 independent scanner/panel scope.
+11. `scripts/run_full_process.sh` — T9 fixed-seed one-command regeneration; report order suite → consolidated generator; verify checks for T5/T7/T8.
+12. `scripts/write_artifact_manifest.py` — seeds, image digests, hashes, expected outputs → `docs/artifact-manifest.md`.
 
 ## Known bugs / open items
 
-- `pypi_injected` is registered in `FAMILY_TEMPLATES` and `FAMILY_LABELS` (fixed in this branch). If a `KeyError` on `FAMILY_LABELS[attack_family]` appears, a family is missing from `pipeline/templates.py`.
-- `pre_filter` downgrades non-admitted artifacts to a benign oracle verdict (runner.py) — intended fail-open for malformed bytes, but it can blunt confirmation for obfuscated candidates; treat as an open question (plan Phase 2 note).
-- Baseline environment: no `podman` (only `docker`), Python 3.14.7, no `sklearn`/`torch` on host. Container campaigns must run on the lab machine; unit tests here avoid those module paths.
-- DynaHug recalibrated oracle shows a 74% benign rate on 100-model validation (spread=0.07, std=0.01); the pre-trained OCSVM collapsed to -1.3489 constant. Recalibration on disjoint train split (148/156) with differential baseline subtraction fixed this. That is why validity/plausibility (not DynaHug) gates confirmation.
-- `PickleMutator.mutate` can produce structurally invalid pickles via random mutations; campaigns should add validation/retry or reduce mutation probabilities (current defaults: op_swap=0.05, arg_fuzz=0.05, callable_sub=0.0).
-- **Fixed (2026-08-29)**: `IndirectChain` (strategy + template) now resolves dotted modules via `__import__(mod, None, None, [name])` (`leaf_import_chain` in `evasion.py`) — pypi/external sinks no longer die with `AttributeError: module 'IPython' has no attribute 'system'`. Strategy selection caps sets at `{0,1}` (`select_strategies` + guided adaptive) and per-family defaults exclude `nested_loads_wrap`/`payload_obfuscation`/`indirect_chain` stacks that reintroduce denylisted globals. `pypi_injected` is now included in all experiment configs (feedback-off ablation, oracle-dominant validation, parallel ablation).
-- **Fixed (2026-08-29, live-run blockers)**: `run_scan` no longer passes podman-only `--timeout` to docker (host is docker-only); `bypass_records` has an idempotent `dynahug_verdict` migration; `platform.popen` (removed in py3.3) is `NON_ARMABLE`; combo exploration scales with uncovered-family share so `pypi_injected` is never starved.
-- **Fixed (2026-08-29, determinism + eval)**: parallel candidate generation is deterministic — each worker reseeds from `sha256(base_seed:round:index)` (`_candidate_rng_seed`) and the trigger dir is seed-derived; the retry path is guarded. Rust `crates/` IndirectChain/opcode constants were wrong (TUPLE≠0x8e, BINBYTES≠0x85); synced + `cargo test` (3 tests). `docs/evaluation-report.md` regenerated from a post-fix run: RQ1 picklescan 43.9%, fickling 100%, modelscan 63.6%; guided 60% vs unguided 19.2% (p_fisher=0.0013). H1 was later reframed by T3 as automation at comparable cost (not beating ShadowPickle's published 63%). Feedback-off ablation needs `injection_transport="splice"` (loads-wrap reintroduces `_pickle.loads`).
-- **Fixed (2026-08-29, H3 empirical)**: scanner container builds are parameterized (`build.sh [VERSION] [SCANNER_COMMIT]`, Dockerfile `SCANNER_COMMIT` ARG) so historical scanner versions are buildable. Built picklescan 1.0.4/1.0.3, modelscan 0.8.7/0.8.6, fickling 0.1.11/0.1.10. `register_bypasses_from_campaign_db` bulk-registers confirmed bypasses into the shelf DB; picklescan wrapper falls back to the non-strict scan API for old releases. Empirical rescans over 514 bypasses × 6 versions: **100% retention → H3 supported** (`data/shelf_life.db`).
-- **Reframed (2026-08-29; **T3/WS1 corrected framing**)**: H1 is no longer framed as fuzzing beating the ShadowPickle baseline. H1 is **automation of handcrafted attacks at comparable cost**; ShadowPickle's real published 63% is cited explicitly and ReGenBench never claims to beat it. The old "ShadowPickle baseline" run is the feedback-off ablation (RQ2 control); the genuine ShadowPickle baseline is the fixed-artifact reproduction. H2 remains a valid negative result: the dual-oracle adds no precision because the panel already detects all non-executing candidates; dynamic validation confirms execution. DynaHug is a supplementary `decision_score` only.
-- **Updated (2026-08-30; baseline labels superseded by T3)**: `docs/evaluation-report.md` regenerated from live `data/regenbench_campaign.db` (990 valid, 514 bypasses) with reachable-space coverage (48.5% opcode / 80% callable), family entropy, and `docs/demo-report.md` synced (51.9%, later replaced by the 63%-cited T3 framing). `config/campaign_config.yaml` base seed fixed to `Maykeye_TinyLLama-v0.bin`; `pipeline/feedback.py` deduped; GGUF demo now `docs/demo-report.md#5` (synthetic benign, real corpus optional).
-- **Fixed (2026-09-05, oracle collapse)**: DynaHug pre-trained OCSVM returned constant -1.3489 for all inputs (env traces 10-100x upstream). Recalibrated on disjoint train/eval split (148/156) with differential baseline subtraction (blank torch.load). New OCSVM: rho=0.1363, spread=0.07, 74% benign rate. Updated wrapper to subtract blank baseline at inference; `validate_oracle.py` mounts recalibrated model dir via `--oracle-model-dir`. `check_oracle_disjointness.py` now compares against eval split. Pilot campaign validates: opcode coverage 51.7%→55.2%.
+- `pre_filter` downgrades non-admitted artifacts to a benign oracle verdict (intended fail-open for malformed bytes; can blunt confirmation for obfuscated candidates — open question).
+- `PickleMutator.mutate` can produce structurally invalid pickles via random mutations (campaigns use validation/retry and low mutation probabilities: op_swap=0.05, arg_fuzz=0.05, callable_sub=0.0).
+- DynaHug pre-trained OCSVM collapsed to constant -1.3489; recalibrated on disjoint train/eval split with differential baseline subtraction. Recalibrated validation ~74% benign; still not used to gate confirmation. Main report RQ3 DynaHug row is a pre-recalibration note/hardcoded 94% FP; PickleSentry FP is measured from `data/picklesentry_fp.json`.
+- Host environment: docker only (no podman), Python 3.13 via uv, analysis extras (scipy/sklearn/matplotlib/PyYAML) available under `uv run`; no host torch (container paths needed for torch loads).
+- Main campaign DB predates the payload library: its rows were backfilled (`payload_kind=sentinel_write`, plausibility filled) without re-execution; the new NOVEL_BYPASS campaign exercises all four payload kinds. Keep this distinction in reports.
+- T5.2 callable diversity may be lower than family diversity (goal families ≥3; callable target 5 is aspirational).
+- Historical notes retained in git history/report; prior unmerged-branch limitations (plausibility, diagnosis, novel_bypass, demo) are now wired into the working tree.
 
 ## Reusable patterns
 
-- `_structurally_sane(pkl_bytes)` — `pipeline/generator.py`: rejects fused/multi-STOP streams (resample, don't emit).
-- `_trigger_exists(path, wait)` — `pipeline/validity.py`: polls a sentinel so async `Popen` payloads count as executed.
+- `_structurally_sane(pkl_bytes)` — rejects fused/multi-STOP streams (resample, don't emit).
+- `_trigger_exists(path, wait)` — polls a sentinel so async `Popen` payloads count as executed; fixed 5.0s window documented in `docs/payload-library.md`.
 - `NoveltyTracker.signature(parsed_ops, extra)` — `(opcode-name tuple, sorted extra)` dedup for exploration bonus.
-- `NoveltyTracker.semantic_signature(callables, strategies)` — `(sorted callable tuples, sorted strategies)` for synthesis exploration.
-- `compute_semantic_fingerprint(file_path)` — returns `(callable_set, opcode_categories, transport)` for novel attack family detection.
+- `BypassSignatureTracker.signature(scanner, callable, transport)` — distinct confirmed-bypass signature set (NOVEL_BYPASS zero novelty/oracle credit on repeats).
+- `choose_payload(rng, trigger_file)` — deterministic per-candidate payload kind/code.
+- `ModulePathConstraint.is_artifact_plausible(bytes)` — referenced pickle GLOBAL roots must appear in measured benign roots (`data/module_plausibility.json`).
 - `parse_pickle → reconstruct` invariant — any mutator must `b"".join(op.code+arg …) == input`.
 - Idempotent DB migrations via `PRAGMA table_info` + `ALTER TABLE` in `init_db`.
 - `ShelfLifeTracker.rescan_bypass` — scoped container run with explicit `--image` overrides.
@@ -118,39 +118,44 @@ Containers: `containers/<name>/` build skinned `regenbench/<name>` images; all s
 ## Common commands
 
 ```bash
-# host environment (pyproject.toml + uv.lock; Python 3.13). Prefix python with `uv run`.
-uv sync                       # core + dev; `uv sync --extra analysis` adds sklearn/numpy
-uv run python -m pytest tests/ -x -q
-# crawl 304 real models (5 clusters x 25 x 2 formats, resumable; backfills existing files)
+# host environment (uv; Python 3.13). Prefix python with `uv run`.
+uv sync --extra analysis      # core + analysis (scipy/sklearn/matplotlib/PyYAML)
+uv run python -m pytest tests/ -q
+# crawl 296 real models (recipe 5 clusters x 25 x 2 formats, resumable)
 python scripts/crawl_benign.py --clusters text-generation,text-classification,feature-extraction,token-classification,question-answering --limit-per-cluster 25 --max-size 134217728 --out-dir data/crawled --scan-cap 20000 --workers 8 --format both
-# fitness ablation (guided vs unguided, 5 replicates; needs docker+images)
-bash run_fitness_ablation_experiment.sh
-# oracle-dominant validation
-bash run_oracle_dominant_validation.sh
-# quick correctness suite (runs without containers on this host)
-python -m pytest tests/ -x -q
-# config-driven pilot
-python scripts/run_pilot_campaign.py --quick
-# evaluation/report suite
-python scripts/run_evaluation_suite.py
-# ShadowPickle fixed-artifact baseline (3 published attacks; published evasion is 63%)
-python scripts/build_shadowpickle_fixed.py --check
-python scripts/run_shadowpickle_baseline.py --backend docker
-# Feedback-off ablation (RQ2 control; NOT ShadowPickle)
-python scripts/run_feedback_off_ablation.py --candidates-per-family 20 --backend docker
-# H3 shelf-life rescans (bulk-register bypasses, then rescan against version snapshots)
-python scripts/shelf_life_rescan.py --db data/regenbench_campaign.db --register --image picklescan=regenbench/picklescan:1.0.4
-# rebuild containers (on lab host); historical versions: build.sh [VERSION] [SCANNER_COMMIT]
-for d in base picklescan modelscan fickling modeltracer dynahug gguf; do containers/$d/build.sh; done
+# full one-command reproduction (fixed seeds, ~5-7h; supports SKIP_STEPS=...)
+uv run bash scripts/run_full_process.sh
+# T5.1 feedback-only ablation (3 paired replicates x 5 rounds x 10 candidates)
+uv run python scripts/run_feedback_onevar_ablation.py --db data/regenbench_feedback_ablation.db --replicates 3 --rounds 5 --candidates-per-round 10 --backend docker
+# T5.2 novel_bypass campaign
+uv run python scripts/run_fuzzing_campaign.py --mode guided --fitness-mode novel_bypass --rounds 5 --candidates-per-round 10 --replicate 1 --db data/regenbench_novel_bypass.db --seed-corpus-dir real_benign_corpus/all_pt --seed-cluster text-generation --attack-families gadget,overwritten,pypi_injected,external,indirect_chain --evasion-mode adaptive --backend docker --seed 9001
+# T7 plausibility build/backfill
+uv run python scripts/build_module_constraint.py --corpus-dir real_benign_corpus/all_pt
+uv run python scripts/backfill_t7_metadata.py --db data/regenbench_campaign.db
+# T8 independent scanner rescan + FP
+uv run python scripts/rescan_independent_scanner.py --db data/regenbench_campaign.db --backend docker
+uv run python scripts/measure_scanner_fp.py --scanner picklesentry --corpus-dir real_benign_corpus/all_pt --sample 100 --backend docker
+# reports
+uv run python scripts/run_evaluation_suite.py --db data/regenbench_campaign.db --corpus-dir real_benign_corpus/all_pt --fp-sample 100 --defense
+uv run python scripts/generate_evaluation_report.py --db data/regenbench_campaign.db --novel-bypass-db data/regenbench_novel_bypass.db
+uv run python scripts/write_artifact_manifest.py --out docs/artifact-manifest.md
+# ShadowPickle fixed baseline / feedback-off control
+uv run python scripts/build_shadowpickle_fixed.py --check
+uv run python scripts/run_shadowpickle_baseline.py --backend docker
+uv run python scripts/run_feedback_off_ablation.py --candidates-per-family 20 --backend docker
+# H3 rescans
+uv run python scripts/shelf_life_rescan.py --db data/regenbench_campaign.db --register --image picklescan=regenbench/picklescan:1.0.4
+# rebuild containers (lab host); historical versions: build.sh [VERSION] [SCANNER_COMMIT]
+for d in base picklescan modelscan fickling modeltracer dynahug gguf picklesentry; do containers/$d/build.sh; done
 ```
 
 ## Workflow recipe
 
 1. Edit the code.
-2. `uv run python -m pytest tests/ -x -q` (fast, host-only).
-3. `python scripts/run_pilot_campaign.py --quick --attack-families gadget,overwritten,external,indirect_chain,pypi_injected` for a small end-to-end check.
-4. Follow the Full reproduction section of `README.md` for the full pipeline (crawl 304 → oracle → campaigns → eval → shelf-life).
-5. Full ablation only when the quick run behaves: `bash run_fitness_ablation_experiment.sh`, then triage with `scripts/analyze_fitness_ablation.py --db data/regenbench_campaign.db`.
+2. `uv run python -m pytest tests/ -q` (host-only fast suite).
+3. `uv run python scripts/run_pilot_campaign.py --quick` for a small end-to-end check.
+4. Follow Full reproduction in `README.md` / `docs/reproducibility.md` for the full pipeline.
+5. Regenerate `docs/evaluation-report.md` with `run_evaluation_suite.py` **then** `generate_evaluation_report.py` (the consolidated generator must run last so T5/T7/T8 sections survive); finish with `scripts/write_artifact_manifest.py`.
 
 ## Dashboard
 

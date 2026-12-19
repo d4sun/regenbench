@@ -96,13 +96,19 @@ def panel_all_benign_sql(candidate_id_expr: str = "c.candidate_id",
             "AND p.verdict IN ('malicious', 'error'))"
         )
         return "(" + " AND ".join(clauses) + ")"
+    # Independent held-out scanner rows (T8: picklesentry) are recorded in
+    # panel_results for the evaluation table but are NOT part of the core
+    # 2-scanner torch panel (PickleScan + ModelScan) that gates confirmed
+    # bypasses; callers can still include them explicitly via ``scanners=``.
     return (
         "("
         "EXISTS (SELECT 1 FROM panel_results p "
-        f"WHERE p.candidate_id = {candidate_id_expr} AND p.verdict = 'benign') "
+        f"WHERE p.candidate_id = {candidate_id_expr} AND p.verdict = 'benign' "
+        "AND p.scanner != 'picklesentry') "
         "AND NOT EXISTS (SELECT 1 FROM panel_results p "
         f"WHERE p.candidate_id = {candidate_id_expr} "
-        "AND p.verdict IN ('malicious', 'error'))"
+        "AND p.verdict IN ('malicious', 'error') "
+        "AND p.scanner != 'picklesentry')"
         ")"
     )
 
